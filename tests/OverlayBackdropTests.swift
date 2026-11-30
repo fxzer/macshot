@@ -8,6 +8,8 @@ final class OverlayView: NSView {
     var screenshotImage: NSImage?
     var displayCGImage: CGImage?
     var state = State.selected
+    var canHoverRegionSnap = false
+    var hoveredRegionRect: NSRect?
     var selectionRect = NSRect.zero
     var remoteSelectionRect = NSRect.zero
     var zoomLevel: CGFloat = 1
