@@ -18,9 +18,14 @@ final class PresentationTestView: NSView {
     var screenshotImage: NSImage?
     var suppressBackdropUntilCapture = true
     var drewCapture = false
+    private(set) var handledKeys = 0
+    override var acceptsFirstResponder: Bool { true }
+    override func keyDown(with event: NSEvent) { handledKeys += 1 }
     var hoverRefreshCount = 0
     var hasEmittedFirstFrame: Bool { drewCapture }
     var onFirstFrameDrawn: (() -> Void)?
+
+    func prepareRegionSnapBitmap() {}
 
     func refreshWindowSnapHoverAtMouseLocation() { hoverRefreshCount += 1 }
 
@@ -123,6 +128,21 @@ struct OverlayPresentationTests {
         precondition(NSWorkspace.shared.frontmostApplication?.processIdentifier == previousPID,
                      "区域截图激活了应用，导致目标窗口提前隐藏")
         print("PASS: 截图就绪后接管输入，保持原应用激活")
+
+        let key = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0
+        )!
+        precondition(window.makeFirstResponder(view))
+        window.isSavingCapture = true
+        window.sendEvent(key)
+        precondition(view.handledKeys == 0 && window.performKeyEquivalent(with: key),
+                     "异步保存期间发送到遮罩的按键必须被拦截")
+        window.isSavingCapture = false
+        window.sendEvent(key)
+        precondition(view.handledKeys == 1, "保存结束后应恢复遮罩输入")
+        print("PASS: 另存为期间锁住遮罩输入，结束后恢复")
 
         controller.isDismissed = true
         window.promoted = false

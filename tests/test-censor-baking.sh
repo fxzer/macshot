@@ -28,5 +28,5 @@ with open(path, "w") as f:
     f.writelines(out)
 PY
 
-swiftc -parse-as-library -O "$CENSOR_TEST_TMP/main.swift" -o "$CENSOR_TEST_TMP/run"
+swiftc -parse-as-library "$CENSOR_TEST_TMP/main.swift" -o "$CENSOR_TEST_TMP/run"
 "$CENSOR_TEST_TMP/run"

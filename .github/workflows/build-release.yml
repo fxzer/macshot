@@ -82,6 +82,13 @@ jobs:
           echo "IS_PRERELEASE=$IS_PRERELEASE" >> "$GITHUB_ENV"
           echo "ARCHIVE_NAME=$ARCHIVE_NAME" >> "$GITHUB_ENV"
 
+      - name: Run regression tests
+        run: |
+          set -euo pipefail
+          for suite in capture-output censor-baking overlay-backdrop region-snap text-interaction window-snap; do
+            bash "tests/test-${suite}.sh"
+          done
+
       - name: Build app
         run: |
           set -euo pipefail

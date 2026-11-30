@@ -117,7 +117,7 @@ struct CensorBakingTests {
 
         let bmp = renderToBitmap(size: canvasSize) { nsCtx in
             source.draw(in: NSRect(origin: .zero, size: canvasSize), from: .zero, operation: .copy, fraction: 1.0)
-            eraseAnn.drawCensor(in: nsCtx)
+            eraseAnn.drawCensor(in: nsCtx, forExport: true)
         }
         var centerPx = [0, 0, 0, 0]
         bmp.getPixel(&centerPx, atX: 150, y: 110) // (75, 45) in 2x
@@ -146,7 +146,7 @@ struct CensorBakingTests {
         let offsetBmp = renderToBitmap(size: canvasSize) { nsCtx in
             source.draw(in: NSRect(origin: .zero, size: canvasSize), from: .zero, operation: .copy, fraction: 1.0)
             nsCtx.cgContext.translateBy(x: -500, y: -200)
-            offsetAnn.drawCensor(in: nsCtx)
+            offsetAnn.drawCensor(in: nsCtx, forExport: true)
         }
         var offsetCenter = [0, 0, 0, 0]
         offsetBmp.getPixel(&offsetCenter, atX: 150, y: 110)
@@ -183,7 +183,7 @@ struct CensorBakingTests {
         assert(thinAnn.bakedBlurNSImage != nil, "Thin 3.5pt strip must bake")
 
         let thinBmp = renderToBitmap(size: canvasSize) { nsCtx in
-            thinAnn.drawCensor(in: nsCtx)
+            thinAnn.drawCensor(in: nsCtx, forExport: true)
         }
         var thinPx = [0, 0, 0, 0]
         thinBmp.getPixel(&thinPx, atX: 100, y: 156) // y = 100 - 22 = 78 -> 156px
@@ -217,6 +217,53 @@ struct CensorBakingTests {
         legacyBlur.bakePixelate()
         assert(legacyBlur.bakedBlurNSImage != nil, "Legacy .blur tool must bake")
 
+        // 未烘焙打码的导出必须是实心遮挡。
+        let fallback = Annotation(
+            tool: .pixelate, startPoint: NSPoint(x: 40, y: 35),
+            endPoint: NSPoint(x: 110, y: 55), color: .clear, strokeWidth: 0
+        )
+        let fallbackBitmap = renderToBitmap(size: canvasSize) { context in
+            source.draw(in: NSRect(origin: .zero, size: canvasSize))
+            fallback.drawCensor(in: context, forExport: true)
+        }
+        var fallbackPixel = [0, 0, 0, 0]
+        fallbackBitmap.getPixel(&fallbackPixel, atX: 150, y: 110)
+        precondition(fallbackPixel == [0, 0, 0, 255], "导出打码回退必须完全遮挡原图")
+        // 左右两屏的原始色不同，越过边界的标注必须在两侧都使用效果。
+        let stitched = makeTestImage(size: canvasSize) { ctx in
+            ctx.setFillColor(CGColor(srgbRed: 0.95, green: 0.1, blue: 0.1, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: 100, height: 100))
+            ctx.setFillColor(CGColor(srgbRed: 0.1, green: 0.8, blue: 0.9, alpha: 1))
+            ctx.fill(CGRect(x: 100, y: 0, width: 100, height: 100))
+        }.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+        let canvasBounds = NSRect(x: 250, y: -50, width: canvasSize.width, height: canvasSize.height)
+        for mode in [CensorMode.blur, .pixelate, .solid] {
+            for rightEdge: CGFloat in [351, 385] {
+                let crossing = Annotation(
+                    tool: .pixelate, startPoint: NSPoint(x: 305, y: -25),
+                    endPoint: NSPoint(x: rightEdge, y: 25), color: .magenta, strokeWidth: 0
+                )
+                crossing.censorMode = mode
+                let output = renderToBitmap(size: canvasSize) { context in
+                    context.cgContext.translateBy(x: -canvasBounds.minX, y: -canvasBounds.minY)
+                    crossing.rebakeCensor(from: stitched, canvasBounds: canvasBounds)
+                    precondition(crossing.bakedBlurNSImage != nil)
+                    crossing.drawCensor(in: context, forExport: true)
+                }
+                for x in [160, 201] {
+                    var pixel = [0, 0, 0, 0]
+                    output.getPixel(&pixel, atX: x, y: 100)
+                    precondition(pixel[0] + pixel[1] + pixel[2] > 100 && pixel[3] == 255,
+                                 "跨屏打码不能退化为黑块或透明像素，像素 \(pixel)")
+                    if mode == .solid {
+                        precondition(pixel[0] > 240 && pixel[2] > 240 && pixel[1] < 15)
+                    } else if x == 201 && rightEdge == 351 {
+                        precondition(pixel[0] > 65, "越界侧像素应由滤镜改变，不能漏出副屏原始色 \(pixel)")
+                    }
+                }
+            }
+        }
+        print("跨屏打码：1pt 越界和大范围越界均保留模糊、马赛克和实心颜色")
         print("CensorBakingTests: all assertions passed")
     }
 }
