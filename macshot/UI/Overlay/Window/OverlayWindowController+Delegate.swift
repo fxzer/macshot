@@ -124,17 +124,7 @@ extension OverlayWindowController: OverlayViewDelegate {
             return
         }
 
-        let delegate = self.overlayDelegate
-        overlayDelegate?.overlayDidStartOCR(self)
-
-        VisionOCR.recognizeText(in: cgImage) { [weak delegate] result in
-            switch result {
-            case .success(let text):
-                delegate?.overlayDidFinishOCR(nil, text: text, errorMessage: nil)
-            case .failure(let error):
-                delegate?.overlayDidFinishOCR(nil, text: "", errorMessage: error.localizedDescription)
-            }
-        }
+        overlayDelegate?.overlayDidRequestOCR(image: cgImage, output: ocrOutput)
     }
 
     func overlayViewDidRequestUpload() {

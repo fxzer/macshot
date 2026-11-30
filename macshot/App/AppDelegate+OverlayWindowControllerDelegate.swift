@@ -57,14 +57,8 @@ extension AppDelegate: OverlayWindowControllerDelegate {
         }
     }
 
-    func overlayDidStartOCR(_ controller: OverlayWindowController) {
-        beginOCRSessionIfNeeded()
-    }
-
-    func overlayDidFinishOCR(
-        _ controller: OverlayWindowController?, text: String, errorMessage: String? = nil
-    ) {
-        finishOCRSession(text: text, errorMessage: errorMessage)
+    func overlayDidRequestOCR(image: CGImage, output: CaptureOCROutput) {
+        recognizeCaptureText(in: image, output: output)
     }
 
     func overlayDidRequestUpload(_ controller: OverlayWindowController, image: NSImage) {

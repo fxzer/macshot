@@ -6838,6 +6838,16 @@
         }
       }
     },
+    "Silent OCR" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "静默 OCR"
+          }
+        }
+      }
+    },
     "Simplified Chinese" : {
       "extractionState" : "manual",
       "localizations" : {

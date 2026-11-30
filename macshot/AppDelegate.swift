@@ -12,6 +12,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private let focusCoordinator = FocusCoordinator()
     private var settingsController: SettingsWindowController?
     private var ocrController: OCRResultController?
+    private var latestCaptureOCRRequestID = 0
     private var historyOverlayController: HistoryOverlayController?
     private var menuCaptureShortcut: MenuTrackingCaptureShortcut?
     private lazy var launchCoordinator = AppLaunchCoordinator(
@@ -27,6 +28,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             showHistoryOverlay: { [weak self] in self?.showHistoryOverlay() },
             captureOCRFromHotkey: { [weak self] in
                 self?.beginCapture(intent: .ocr, triggerOrigin: .hotkey)
+            },
+            captureSilentOCRFromHotkey: { [weak self] in
+                self?.beginCapture(intent: .silentOCR, triggerOrigin: .hotkey)
             },
             quickCaptureFromHotkey: { [weak self] in
                 self?.beginCapture(intent: .quickCapture, triggerOrigin: .hotkey)
@@ -70,6 +74,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             captureArea: { [weak self] in self?.beginCapture(intent: .area, triggerOrigin: .menuBar) },
             captureFullScreen: { [weak self] in self?.beginCapture(intent: .fullScreen, triggerOrigin: .menuBar) },
             captureOCR: { [weak self] in self?.beginCapture(intent: .ocr, triggerOrigin: .menuBar) },
+            captureSilentOCR: { [weak self] in self?.beginCapture(intent: .silentOCR, triggerOrigin: .menuBar) },
             quickCapture: { [weak self] in self?.beginCapture(intent: .quickCapture, triggerOrigin: .menuBar) },
             scrollCapture: { [weak self] in self?.beginCapture(intent: .scrollCapture, triggerOrigin: .menuBar) },
             setDelaySeconds: { seconds in
@@ -304,30 +309,34 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
-    func beginOCRSessionIfNeeded() {
-        let shouldShowWindow = OCRPreferences.shouldShowWindow
-        dismissOverlays(refocusPreviousApp: !shouldShowWindow)
+    func recognizeCaptureText(in image: CGImage, output: CaptureOCROutput) {
+        latestCaptureOCRRequestID += 1
+        let requestID = latestCaptureOCRRequestID
+        let showsWindow = output.showsResultWindow
+        let copiesToClipboard = output.copiesToClipboard
+        dismissOverlays(refocusPreviousApp: !showsWindow)
 
-        guard shouldShowWindow else { return }
-        ocrController?.close()
-        let ocr = OCRResultController.loading()
-        ocrController = ocr
-        ocr.show()
-    }
-
-    func finishOCRSession(text: String, errorMessage: String? = nil) {
-        let shouldCopy = OCRPreferences.shouldCopyToClipboard
-        let shouldShowWindow = OCRPreferences.shouldShowWindow
-
-        if shouldCopy, errorMessage == nil, !text.isEmpty {
-            PasteboardWriter.writeString(text)
+        let resultWindow: OCRResultController?
+        if showsWindow {
+            ocrController?.close()
+            let ocr = OCRResultController.loading()
+            ocrController = ocr
+            resultWindow = ocr
+            ocr.show()
+        } else {
+            resultWindow = nil
         }
 
-        guard shouldShowWindow else { return }
-        if let errorMessage {
-            ocrController?.showOCRFailure("\(L("OCR failed")): \(errorMessage)")
-        } else {
-            ocrController?.showRecognizedText(text)
+        VisionOCR.recognizeText(in: image) { [weak self, weak resultWindow] result in
+            switch result {
+            case .success(let text):
+                if copiesToClipboard, !text.isEmpty, self?.latestCaptureOCRRequestID == requestID {
+                    PasteboardWriter.writeString(text)
+                }
+                resultWindow?.showRecognizedText(text)
+            case .failure(let error):
+                resultWindow?.showOCRFailure("\(L("OCR failed")): \(error.localizedDescription)")
+            }
         }
     }
 

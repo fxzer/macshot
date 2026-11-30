@@ -14,6 +14,7 @@ final class AppLaunchCoordinator: NSObject {
         let captureFullScreenFromHotkey: () -> Void
         let showHistoryOverlay: () -> Void
         let captureOCRFromHotkey: () -> Void
+        let captureSilentOCRFromHotkey: () -> Void
         let quickCaptureFromHotkey: () -> Void
         let scrollCaptureFromHotkey: () -> Void
         let openImageFromClipboard: () -> Void
@@ -141,6 +142,9 @@ final class AppLaunchCoordinator: NSObject {
             },
             captureOCR: { [weak self] in
                 self?.dependencies.captureOCRFromHotkey()
+            },
+            captureSilentOCR: { [weak self] in
+                self?.dependencies.captureSilentOCRFromHotkey()
             },
             quickCapture: { [weak self] in
                 self?.dependencies.quickCaptureFromHotkey()

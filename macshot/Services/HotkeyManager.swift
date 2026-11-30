@@ -11,6 +11,7 @@ class HotkeyManager {
         case captureFullScreen = 2
         case historyOverlay = 5
         case captureOCR = 6
+        case captureSilentOCR = 10
         case quickCapture = 7
         case scrollCapture = 8
         case openFromClipboard = 9
@@ -21,6 +22,7 @@ class HotkeyManager {
             case .captureFullScreen: return "hotkeyFullScreenKeyCode"
             case .historyOverlay: return "hotkeyHistoryKeyCode"
             case .captureOCR: return "hotkeyOCRKeyCode"
+            case .captureSilentOCR: return "hotkeySilentOCRKeyCode"
             case .quickCapture: return "hotkeyQuickCaptureKeyCode"
             case .scrollCapture: return "hotkeyScrollCaptureKeyCode"
             case .openFromClipboard: return "hotkeyOpenClipboardKeyCode"
@@ -33,6 +35,7 @@ class HotkeyManager {
             case .captureFullScreen: return "hotkeyFullScreenModifiers"
             case .historyOverlay: return "hotkeyHistoryModifiers"
             case .captureOCR: return "hotkeyOCRModifiers"
+            case .captureSilentOCR: return "hotkeySilentOCRModifiers"
             case .quickCapture: return "hotkeyQuickCaptureModifiers"
             case .scrollCapture: return "hotkeyScrollCaptureModifiers"
             case .openFromClipboard: return "hotkeyOpenClipboardModifiers"
@@ -49,6 +52,7 @@ class HotkeyManager {
             case .captureFullScreen: return L("Capture Screen")
             case .historyOverlay: return L("History")
             case .captureOCR: return L("Capture OCR")
+            case .captureSilentOCR: return L("Silent OCR")
             case .quickCapture: return L("Quick Capture")
             case .scrollCapture: return L("Scroll Capture")
             case .openFromClipboard: return L("Open from Clipboard")
@@ -61,6 +65,7 @@ class HotkeyManager {
             case .captureFullScreen: return UInt32(kVK_ANSI_F)
             case .historyOverlay: return UInt32(kVK_ANSI_H)
             case .captureOCR: return UInt32(kVK_ANSI_T)
+            case .captureSilentOCR: return 0
             case .quickCapture: return UInt32(kVK_ANSI_S)
             case .scrollCapture: return 0
             case .openFromClipboard: return 0  // no default hotkey
@@ -69,7 +74,7 @@ class HotkeyManager {
 
         var defaultModifiers: UInt32 {
             switch self {
-            case .scrollCapture, .openFromClipboard: return 0
+            case .captureSilentOCR, .scrollCapture, .openFromClipboard: return 0
             default: return UInt32(cmdKey | shiftKey)
             }
         }
@@ -118,13 +123,23 @@ class HotkeyManager {
     var onRegistrationFailure: (([HotkeySlot]) -> Void)?
 
     /// Register all hotkeys with their callbacks.
-    func registerAll(captureArea: @escaping () -> Void, captureFullScreen: @escaping () -> Void, historyOverlay: @escaping () -> Void, captureOCR: @escaping () -> Void, quickCapture: @escaping () -> Void, scrollCapture: @escaping () -> Void, openFromClipboard: @escaping () -> Void) {
+    func registerAll(
+        captureArea: @escaping () -> Void,
+        captureFullScreen: @escaping () -> Void,
+        historyOverlay: @escaping () -> Void,
+        captureOCR: @escaping () -> Void,
+        captureSilentOCR: @escaping () -> Void,
+        quickCapture: @escaping () -> Void,
+        scrollCapture: @escaping () -> Void,
+        openFromClipboard: @escaping () -> Void
+    ) {
         unregisterAll()
         registrationFailures.removeAll()
         register(slot: .captureArea, callback: captureArea)
         register(slot: .captureFullScreen, callback: captureFullScreen)
         register(slot: .historyOverlay, callback: historyOverlay)
         register(slot: .captureOCR, callback: captureOCR)
+        register(slot: .captureSilentOCR, callback: captureSilentOCR)
         register(slot: .quickCapture, callback: quickCapture)
         register(slot: .scrollCapture, callback: scrollCapture)
         register(slot: .openFromClipboard, callback: openFromClipboard)

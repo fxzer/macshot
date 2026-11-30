@@ -700,8 +700,8 @@ final class CaptureFlowCoordinator {
                 "[macshot-mem][overlay] FIRST FRAME DRAWN screen=\(screenName) \(MemoryDiagnostics.currentSummary())"
             )
         }
-        if activeCaptureIntent?.startsInOCRMode == true {
-            controller.setAutoOCRMode()
+        if let output = activeCaptureIntent?.ocrOutput {
+            controller.setAutoOCRMode(output: output)
         }
         if activeCaptureIntent?.startsInQuickSaveMode == true {
             controller.setAutoQuickSaveMode()

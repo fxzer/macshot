@@ -25,10 +25,7 @@ protocol OverlayWindowControllerDelegate: AnyObject {
         pinOrigin: NSPoint?
     )
     func overlayDidRequestPin(_ controller: OverlayWindowController, image: NSImage, at globalOrigin: NSPoint)
-    func overlayDidStartOCR(_ controller: OverlayWindowController)
-    func overlayDidFinishOCR(
-        _ controller: OverlayWindowController?, text: String, errorMessage: String?
-    )
+    func overlayDidRequestOCR(image: CGImage, output: CaptureOCROutput)
     func overlayDidRequestUpload(_ controller: OverlayWindowController, image: NSImage)
     func overlayDidRequestScrollCapture(
         _ controller: OverlayWindowController, rect: NSRect, screen: NSScreen)
@@ -59,6 +56,7 @@ class OverlayWindowController {
 
     weak var overlayDelegate: OverlayWindowControllerDelegate?
     var capturedWindowTitle: String?
+    private(set) var ocrOutput = CaptureOCROutput.userPreferences
     private(set) var isDismissed = false
 
     var backgroundRemovalToken: BackgroundRemovalProcessor.CancellationToken?
@@ -265,7 +263,8 @@ class OverlayWindowController {
     }
 
     /// Set flag so overlay triggers OCR immediately after user makes a selection.
-    func setAutoOCRMode() {
+    func setAutoOCRMode(output: CaptureOCROutput) {
+        ocrOutput = output
         overlayView?.autoOCRMode = true
     }
 

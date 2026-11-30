@@ -7,6 +7,7 @@ final class StatusBarController: NSObject {
         let captureArea: () -> Void
         let captureFullScreen: () -> Void
         let captureOCR: () -> Void
+        let captureSilentOCR: () -> Void
         let quickCapture: () -> Void
         let scrollCapture: () -> Void
         let setDelaySeconds: (Int) -> Void
@@ -65,6 +66,8 @@ final class StatusBarController: NSObject {
         HotkeyManager.applyMenuShortcut(for: .captureFullScreen, to: captureFullItem)
         menu.addItem(captureFullItem)
 
+        menu.addItem(.separator())
+
         let captureOCRItem = makeMenuItem(
             title: L("Capture OCR"),
             image: "text.viewfinder",
@@ -72,6 +75,16 @@ final class StatusBarController: NSObject {
         )
         HotkeyManager.applyMenuShortcut(for: .captureOCR, to: captureOCRItem)
         menu.addItem(captureOCRItem)
+
+        let silentOCRItem = makeMenuItem(
+            title: L("Silent OCR"),
+            image: "doc.on.clipboard",
+            action: #selector(captureSilentOCRFromMenu)
+        )
+        HotkeyManager.applyMenuShortcut(for: .captureSilentOCR, to: silentOCRItem)
+        menu.addItem(silentOCRItem)
+
+        menu.addItem(.separator())
 
         let quickCaptureItem = makeMenuItem(
             title: L("Quick Capture"),
@@ -226,6 +239,10 @@ final class StatusBarController: NSObject {
 
     @objc private func captureOCRFromMenu() {
         enqueueMenuAction(actions.captureOCR)
+    }
+
+    @objc private func captureSilentOCRFromMenu() {
+        enqueueMenuAction(actions.captureSilentOCR)
     }
 
     @objc private func quickCaptureFromMenu() {

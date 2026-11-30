@@ -852,10 +852,7 @@ private class AddCaptureOverlayHandler: NSObject, OverlayWindowControllerDelegat
         dismissOverlays()
         onCapture?(image)
     }
-    func overlayDidStartOCR(_ controller: OverlayWindowController) {}
-    func overlayDidFinishOCR(
-        _ controller: OverlayWindowController?, text: String, errorMessage: String? = nil
-    ) {}
+    func overlayDidRequestOCR(image: CGImage, output: CaptureOCROutput) {}
     func overlayDidRequestUpload(_ controller: OverlayWindowController, image: NSImage) {}
     func overlayDidRequestScrollCapture(_ controller: OverlayWindowController, rect: NSRect, screen: NSScreen) {}
     func overlayDidRequestStopScrollCapture(_ controller: OverlayWindowController) {}
