@@ -41,6 +41,10 @@ final class StatusBarController: NSObject {
         statusItem.isVisible = visible
     }
 
+    func isShowingMenu(_ menu: NSMenu) -> Bool {
+        statusItem.menu === menu
+    }
+
     func rebuildMenu() {
         let menu = NSMenu()
         menu.autoenablesItems = false

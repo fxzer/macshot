@@ -47,7 +47,7 @@ final class CaptureFlowCoordinator {
         currentMouseScreen() ?? dependencies.statusBarInteractionScreen() ?? dependencies.defaultInteractionScreen()
     }
 
-    func beginCapture(intent: CaptureIntent, triggerOrigin: String) {
+    func beginCapture(intent: CaptureIntent, triggerOrigin: String, preparedCapture: ScreenCapture? = nil) {
         CaptureDiagnostics.log("[macshot-perf] ========== beginCapture intent=\(intent.debugName) origin=\(triggerOrigin) ==========")
         CaptureDiagnostics.log(
             "[macshot-mem][capture] beginCapture intent=\(intent.debugName) origin=\(triggerOrigin) \(MemoryDiagnostics.currentSummary()) overlays=\(overlayControllersStorage.count)"
@@ -56,7 +56,39 @@ final class CaptureFlowCoordinator {
             "CaptureFlow.beginCapture",
             metadata: "intent=\(intent.debugName) origin=\(triggerOrigin) overlays=\(overlayControllersStorage.count)"
         )
-        startCapture(intent: intent, triggerOrigin: triggerOrigin)
+        startCapture(intent: intent, triggerOrigin: triggerOrigin, preparedCapture: preparedCapture)
+    }
+
+    func beginAreaCapture(tracking menu: NSMenu, on menuScreen: NSScreen?, triggerOrigin: String) {
+        guard !isCapturing, !dependencies.isRecordingInProgress() else { return }
+        CaptureDiagnostics.log("[macshot-perf][hotkey] received area shortcut during menu tracking")
+        let screen = menuScreen ?? currentCaptureTargetScreen()
+        let finish: @MainActor @Sendable (CGImage?) -> Void = { [weak self, weak menu] image in
+            let capture = screen.flatMap { screen in
+                image.map { ScreenCapture(screen: screen, asset: ScreenCaptureManager.makeAsset(screen: screen, image: $0)) }
+            }
+            CaptureDiagnostics.log("[macshot-perf][capture] tracked menu snapshot available=\(capture != nil)")
+            menu?.cancelTrackingWithoutAnimation()
+            DispatchQueue.main.async { [weak self] in
+                self?.beginCapture(intent: .area, triggerOrigin: triggerOrigin, preparedCapture: capture)
+            }
+        }
+        guard UserDefaults.standard.integer(forKey: DefaultsKey.captureDelaySeconds) == 0,
+              let screen, let displayID = screenDisplayID(for: screen) else {
+            finish(nil)
+            return
+        }
+
+        let excludedWindows = Set(dependencies.excludedWindowNumbers())
+        DispatchQueue.global(qos: .userInitiated).async {
+            let image = WindowListDisplaySnapshot.captureDisplay(displayID, excludingWindowIDs: excludedWindows)
+            // 主队列等菜单退出才执行。用菜单跟踪模式交回已完成的截图，然后退出菜单。
+            let runLoop = CFRunLoopGetMain()
+            CFRunLoopPerformBlock(runLoop, [RunLoop.Mode.eventTracking.rawValue, RunLoop.Mode.default.rawValue] as CFArray) {
+                MainActor.assumeIsolated { finish(image) }
+            }
+            CFRunLoopWakeUp(runLoop)
+        }
     }
 
     func dismissOverlays(refocusPreviousApp: Bool = true) {
@@ -98,7 +130,7 @@ final class CaptureFlowCoordinator {
         MemoryDiagnostics.snapshot("CaptureFlow.dismissOverlays.after", metadata: "overlayCount=\(overlayControllersStorage.count)")
     }
 
-    private func startCapture(intent: CaptureIntent, triggerOrigin: String) {
+    private func startCapture(intent: CaptureIntent, triggerOrigin: String, preparedCapture: ScreenCapture?) {
         guard !isCapturing else {
             // 已有画面时恢复遮罩的前置与焦点；捕获仍在等待时合并重复按键。
             CaptureDiagnostics.log("[macshot-perf][capture] repeated trigger overlays=\(overlayControllersStorage.count)")
@@ -154,6 +186,10 @@ final class CaptureFlowCoordinator {
         if delay > 0 {
             memory.finish("waiting for countdown", metadata: "seconds=\(delay)")
             showPreCaptureCountdown(seconds: delay)
+        } else if let preparedCapture {
+            memory.finish("showing tracked menu snapshot")
+            ScreenCaptureManager.setCaptureInProgress(false)
+            showOverlays(for: [preparedCapture], t0: perf.start)
         } else {
             memory.finish("starting live capture")
             performCapture(t0: perf.start)

@@ -30,7 +30,7 @@ class ScreenCaptureManager {
         return cgSpace.isWideGamutRGB ? CGColorSpace.displayP3 : CGColorSpace.sRGB
     }
 
-    private static func makeAsset(screen: NSScreen, image: CGImage) -> CaptureImageAsset {
+    static func makeAsset(screen: NSScreen, image: CGImage) -> CaptureImageAsset {
         CaptureImageAsset(
             displayCGImage: image,
             pointSize: screen.frame.size

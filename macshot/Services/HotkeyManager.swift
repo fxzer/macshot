@@ -78,6 +78,7 @@ class HotkeyManager {
     private var hotKeyRefs: [HotkeySlot: EventHotKeyRef] = [:]
     private var callbacks: [HotkeySlot: () -> Void] = [:]
     private var eventHandlerRef: EventHandlerRef?
+    private var areaHotkeySuspendedForMenu = false
 
     private init() {}
 
@@ -164,7 +165,47 @@ class HotkeyManager {
         )
     }
 
+    func suspendAreaHotkeyForMenu() -> Bool {
+        guard let ref = hotKeyRefs[.captureArea], UnregisterEventHotKey(ref) == noErr else { return false }
+        hotKeyRefs[.captureArea] = nil
+        areaHotkeySuspendedForMenu = true
+        return true
+    }
+
+    func resumeAreaHotkeyAfterMenu() {
+        guard areaHotkeySuspendedForMenu else { return }
+        areaHotkeySuspendedForMenu = false
+        guard let callback = callbacks[.captureArea] else { return }
+        register(slot: .captureArea, callback: callback)
+        if hotKeyRefs[.captureArea] == nil, let onRegistrationFailure {
+            DispatchQueue.main.async { onRegistrationFailure([.captureArea]) }
+        }
+    }
+
+    func matchesLocalCaptureAreaKey(_ event: NSEvent) -> Bool {
+        let slot = HotkeySlot.captureArea
+        guard event.type == .keyDown, hotKeyRefs[slot] != nil || areaHotkeySuspendedForMenu else {
+            return false
+        }
+
+        let (keyCode, modifiers) = Self.readHotkey(for: slot)
+        guard modifiers != 0 || Self.isFunctionKey(keyCode) else { return false }
+        let shortcutModifiers: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
+        return UInt32(event.keyCode) == keyCode &&
+            event.modifierFlags.intersection(shortcutModifiers) == Self.modifierFlags(from: modifiers)
+    }
+
+    func handleLocalCaptureAreaKey(_ event: NSEvent) -> Bool {
+        guard !areaHotkeySuspendedForMenu, matchesLocalCaptureAreaKey(event) else { return false }
+        if !event.isARepeat {
+            CaptureDiagnostics.log("[macshot-perf][hotkey] received area shortcut in settings")
+            callbacks[.captureArea]?()
+        }
+        return true
+    }
+
     func unregisterAll() {
+        areaHotkeySuspendedForMenu = false
         for (_, ref) in hotKeyRefs {
             UnregisterEventHotKey(ref)
         }
@@ -343,14 +384,16 @@ class HotkeyManager {
             key = display.lowercased()
         }
 
-        // Convert Carbon modifiers to NSEvent.ModifierFlags
+        return (key, modifierFlags(from: carbonMods))
+    }
+
+    private static func modifierFlags(from carbonMods: UInt32) -> NSEvent.ModifierFlags {
         var flags: NSEvent.ModifierFlags = []
         if carbonMods & UInt32(cmdKey) != 0 { flags.insert(.command) }
         if carbonMods & UInt32(shiftKey) != 0 { flags.insert(.shift) }
         if carbonMods & UInt32(optionKey) != 0 { flags.insert(.option) }
         if carbonMods & UInt32(controlKey) != 0 { flags.insert(.control) }
-
-        return (key, flags)
+        return flags
     }
 
     /// Apply the configured hotkey for a slot to an NSMenuItem (if one is set).

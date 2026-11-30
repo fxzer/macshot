@@ -13,6 +13,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var settingsController: SettingsWindowController?
     private var ocrController: OCRResultController?
     private var historyOverlayController: HistoryOverlayController?
+    private var menuCaptureShortcut: MenuTrackingCaptureShortcut?
     private lazy var launchCoordinator = AppLaunchCoordinator(
         dependencies: .init(
             setMenuBarIconVisible: { [weak self] visible in self?.setMenuBarIconVisible(visible) },
@@ -127,6 +128,22 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.servicesProvider = self
         NSUpdateDynamicServices()
         guard launchCoordinator.applicationDidFinishLaunching() else { return }
+        menuCaptureShortcut = MenuTrackingCaptureShortcut(
+            shouldTrack: { [weak self] menu in
+                guard let self else { return false }
+                return self.statusBarController.isShowingMenu(menu) || self.settingsController?.window?.isKeyWindow == true
+            },
+            capture: { [weak self] menu in
+                guard let self else { return }
+                let statusScreen = self.statusBarController.isShowingMenu(menu)
+                    ? self.statusBarController.interactionScreen : nil
+                self.captureFlowCoordinator.beginAreaCapture(
+                    tracking: menu,
+                    on: statusScreen,
+                    triggerOrigin: CaptureTriggerOrigin.hotkey.rawValue
+                )
+            }
+        )
     }
 
     /// Migrate old sound settings to new semantic keys.

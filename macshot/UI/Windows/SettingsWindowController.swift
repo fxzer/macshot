@@ -30,6 +30,12 @@ private class SettingsWindow: NSWindow {
         }
         return super.performKeyEquivalent(with: event)
     }
+
+    override func sendEvent(_ event: NSEvent) {
+        // 处理送到设置窗口的区域截图按键，避免它被焦点控件当作文本输入。
+        if HotkeyManager.shared.handleLocalCaptureAreaKey(event) { return }
+        super.sendEvent(event)
+    }
 }
 
 private final class SettingsHostingView<Content: View>: NSHostingView<Content> {
@@ -44,7 +50,6 @@ class SettingsWindowController: NSWindowController, NSWindowDelegate {
         }
     }
     private var hostingView: NSView?
-
     init(onHotkeyChanged: (() -> Void)? = nil) {
         self.onHotkeyChanged = onHotkeyChanged
         let window = SettingsWindow(
