@@ -144,7 +144,7 @@ extension OverlayWindowController: OverlayViewDelegate {
 
     func overlayViewDidRequestShare(anchorView: NSView?) {
         // Prevent re-entry: if a share session is active or was just dismissed, ignore
-        if shareDelegate != nil { return }
+        guard !isDismissed, shareDelegate == nil, !sharePreparation.isPreparing else { return }
         if Date().timeIntervalSince(shareDismissTime) < 0.5 {
             return
         }
@@ -159,52 +159,26 @@ extension OverlayWindowController: OverlayViewDelegate {
             return
         }
 
-        // Performance diagnostics
-        let startTime = Date()
-
-        guard var image = captureRegion() else { return }
-        let captureTime = Date().timeIntervalSince(startTime)
-        #if DEBUG
-        NSLog("[Share] captureRegion: \(String(format: "%.0f", captureTime * 1000))ms")
-        #endif
-
-        image = applyBeautifyIfNeeded(image) ?? image
-        let beautifyTime = Date().timeIntervalSince(startTime)
-        #if DEBUG
-        NSLog("[Share] applyBeautifyIfNeeded: \(String(format: "%.0f", beautifyTime * 1000))ms (delta: \(String(format: "%.0f", (beautifyTime - captureTime) * 1000))ms)")
-        #endif
-
-        // Use PNG for sharing (fast encoding, WebP picture preset is too slow: 8+ seconds)
-        // PNG encoding takes ~50-100ms vs WebP's 8+ seconds with picture preset
-        guard let pngData = ImageEncoder.encodePNG(image) else {
-            return
+        guard let raw = captureRegion() else { return }
+        let image = applyBeautifyIfNeeded(raw) ?? raw
+        let windowTitle = capturedWindowTitle
+        let pinOrigin = selectionPinOrigin()
+        sharePreparation.start(image, format: .png) { [weak self, weak anchorView] url, image in
+            guard let self, let window = self.overlayWindow, window.isVisible, !window.isSavingCapture else {
+                if let url { TemporaryFileManager.removeTemporaryFile(at: url) }
+                return
+            }
+            guard let url else {
+                self.overlayView?.showOverlayHint(L("Could not prepare image for sharing."))
+                return
+            }
+            self.presentSharePicker(url, image: image, anchorView: anchorView, windowTitle: windowTitle, pinOrigin: pinOrigin)
         }
-        let encodeTime = Date().timeIntervalSince(startTime)
-        #if DEBUG
-        NSLog("[Share] PNG encode: \(String(format: "%.0f", encodeTime * 1000))ms (delta: \(String(format: "%.0f", (encodeTime - beautifyTime) * 1000))ms)")
-        #endif
+    }
 
-        guard let tempURL = TemporaryFileManager.writeShareImageData(pngData, fileExtension: "png") else {
-            return
-        }
-        let writeTime = Date().timeIntervalSince(startTime)
-        #if DEBUG
-        NSLog("[Share] write to temp file: \(String(format: "%.0f", writeTime * 1000))ms (delta: \(String(format: "%.0f", (writeTime - encodeTime) * 1000))ms)")
-        #endif
-        #if DEBUG
-        NSLog("[Share] Total preparation time: \(String(format: "%.0f", writeTime * 1000))ms")
-        #endif
-
-        // Get the screen position of the share button
-        let screenRect: NSRect
-        if let anchor = anchorView, let win = anchor.window {
-            let viewRect = anchor.convert(anchor.bounds, to: nil)
-            screenRect = win.convertToScreen(viewRect)
-        } else {
-            let mid = NSScreen.main?.frame ?? NSRect(x: 400, y: 400, width: 100, height: 100)
-            screenRect = NSRect(x: mid.midX - 20, y: mid.midY - 20, width: 40, height: 40)
-        }
-
+    private func presentSharePicker(
+        _ tempURL: URL, image: NSImage, anchorView: NSView?, windowTitle: String?, pinOrigin: NSPoint?
+    ) {
         // Make the overlay click-through so the system share picker (and the AirDrop
         // device UI it spawns) receives mouse events and the cursor isn't hijacked.
         //
@@ -229,14 +203,12 @@ extension OverlayWindowController: OverlayViewDelegate {
                 self.overlayWindow?.level = savedLevel
                 self.overlayWindow?.ignoresMouseEvents = savedIgnoresMouseEvents
                 self.shareDelegate = nil
-                let img = image
-                let pinOrigin = self.selectionPinOrigin()
                 self.overlayDelegate?.overlayDidConfirm(
                     self,
-                    capturedImage: img,
+                    capturedImage: image,
                     annotationData: nil,
                     context: .standard,
-                    windowTitle: self.capturedWindowTitle,
+                    windowTitle: windowTitle,
                     pinOrigin: pinOrigin
                 )
             },
@@ -255,7 +227,7 @@ extension OverlayWindowController: OverlayViewDelegate {
 
         // Show anchored to the button in the overlay view
         // 使用侧边弹出方向，与包装和调色工具保持一致
-        if let anchor = anchorView {
+        if let anchor = anchorView, anchor.window === overlayWindow {
             picker.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minX)
         } else if let view = overlayView {
             let center = NSRect(x: view.bounds.midX - 1, y: view.bounds.midY - 1, width: 2, height: 2)

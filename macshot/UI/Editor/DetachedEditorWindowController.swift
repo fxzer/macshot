@@ -6,11 +6,17 @@ import CoreImage
 /// Uses performClose so windowShouldClose is called (triggers unsaved changes warning).
 private class EditorWindow: NSWindow {
     var isSavingCapture = false
+    var cancelSharePreparation: (() -> Void)?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if isSavingCapture && CaptureSaveInput.blocks(event.type) { return true }
-        if event.modifierFlags.contains(.command) && event.keyCode == 12 {  // Q
+        let isCloseShortcut = event.keyCode == 12 || (cancelSharePreparation != nil && event.keyCode == 13)
+        if event.modifierFlags.contains(.command) && isCloseShortcut {
             performClose(nil)
+            return true
+        }
+        if let cancelSharePreparation, CaptureSaveInput.blocks(event.type) {
+            if event.keyCode == 53 { cancelSharePreparation() }
             return true
         }
         return super.performKeyEquivalent(with: event)
@@ -18,6 +24,12 @@ private class EditorWindow: NSWindow {
 
     override func sendEvent(_ event: NSEvent) {
         if isSavingCapture && CaptureSaveInput.blocks(event.type) { return }
+        if let cancelSharePreparation, CaptureSaveInput.blocks(event.type) {
+            if event.type == .keyDown, event.keyCode == 53 { cancelSharePreparation() }
+            // 标题栏的关闭按钮仍可用。准备期间保留与分享图片一致的标注和原图。
+            if event.type != .leftMouseDown && event.type != .leftMouseUp { return }
+            if contentView?.frame.contains(event.locationInWindow) != false { return }
+        }
         if event.type == .mouseMoved {
             let loc = event.locationInWindow
             let contentH = contentView?.frame.height ?? frame.height
@@ -43,6 +55,7 @@ class DetachedEditorWindowController: NSObject, NSWindowDelegate {
     private var addCaptureHandler: AddCaptureOverlayHandler?
     private static var activeOCRController: OCRResultController?
     private var shareDelegate: SharePickerDelegate?
+    private let sharePreparation = ShareImagePreparation()
     // Notification observer tokens — removed in windowWillClose to avoid accumulating
     // registered observers across repeated editor open/close cycles.
     private var scrollViewObservers: [NSObjectProtocol] = []
@@ -265,6 +278,7 @@ class DetachedEditorWindowController: NSObject, NSWindowDelegate {
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard window?.isSavingCapture != true else { return false }
+        window?.cancelSharePreparation?()
         guard let view = overlayView else { return true }
 
         // Determine if there are unsaved changes worth warning about
@@ -316,6 +330,8 @@ class DetachedEditorWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        sharePreparation.cancel()
+        window?.cancelSharePreparation = nil
         backgroundRemovalToken?.cancel()
         backgroundRemovalToken = nil
         // Remove notification observers registered in show() — they capture weak refs
@@ -666,16 +682,30 @@ extension DetachedEditorWindowController: OverlayViewDelegate {
     }
 
     func overlayViewDidRequestShare(anchorView: NSView?) {
-        guard let raw = overlayView?.captureSelectedRegion() else { return }
+        guard let window, !window.isSavingCapture, shareDelegate == nil, !sharePreparation.isPreparing,
+              let view = overlayView, let raw = view.captureSelectedRegion() else { return }
         let image = applyPostProcessing(raw)
-        guard let imageData = ImageEncoder.encode(image) else { return }
-        guard let tempURL = TemporaryFileManager.writeShareImageData(
-            imageData,
-            fileExtension: ImageEncoder.fileExtension
-        ) else {
-            return
+        window.cancelSharePreparation = { [weak self] in
+            self?.sharePreparation.cancel()
+            self?.window?.cancelSharePreparation = nil
         }
+        let format = ImageEncoder.format
+        if format == .webp { view.showOverlayHint(L("Preparing image for sharing… Press Esc to cancel.")) }
+        sharePreparation.start(image, format: format) { [weak self, weak anchorView] url, image in
+            self?.window?.cancelSharePreparation = nil
+            guard let self, self.window?.isVisible == true else {
+                if let url { TemporaryFileManager.removeTemporaryFile(at: url) }
+                return
+            }
+            guard let url else {
+                self.overlayView?.showOverlayHint(L("Could not prepare image for sharing."))
+                return
+            }
+            self.presentSharePicker(url, image: image, anchorView: anchorView)
+        }
+    }
 
+    private func presentSharePicker(_ tempURL: URL, image: NSImage, anchorView: NSView?) {
         let picker = NSSharingServicePicker(items: [tempURL])
         // Deselect the current tool by switching to .select, and rebuild the toolbar
         // to reflect the change. Also suppress cursor updates while the system panel
@@ -722,7 +752,7 @@ extension DetachedEditorWindowController: OverlayViewDelegate {
         )
         shareDelegate = delegate
         picker.delegate = delegate
-        if let anchor = anchorView {
+        if let anchor = anchorView, anchor.window === window {
             picker.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minX)
         } else if let view = overlayView {
             picker.show(relativeTo: .zero, of: view, preferredEdge: .minY)

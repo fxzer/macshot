@@ -111,6 +111,26 @@
         }
       }
     },
+    "Could not prepare image for sharing." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法准备要分享的图片。"
+          }
+        }
+      }
+    },
+    "Preparing image for sharing… Press Esc to cancel." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在准备要分享的图片，按 Esc 取消。"
+          }
+        }
+      }
+    },
     "Preparing region detection. Try again in a moment." : {
       "localizations" : {
         "zh-Hans" : {

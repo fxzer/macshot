@@ -64,6 +64,7 @@ class OverlayWindowController {
     var overlayView: OverlayView?
     var overlayWindow: OverlayWindow?
     var shareDelegate: SharePickerDelegate?
+    let sharePreparation = ShareImagePreparation()
     var onFirstFrameShown: (() -> Void)?
     var isWaitingForFirstFrameToMakeKey = false
     var presentationStartedAt: CFAbsoluteTime = 0
@@ -338,6 +339,7 @@ class OverlayWindowController {
         )
         backgroundRemovalToken?.cancel()
         backgroundRemovalToken = nil
+        sharePreparation.cancel()
         shareDelegate = nil
         onFirstFrameShown = nil
         saveSelectionIfNeeded()
