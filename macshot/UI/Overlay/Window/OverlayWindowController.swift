@@ -66,6 +66,7 @@ class OverlayWindowController {
     var overlayWindow: OverlayWindow?
     var shareDelegate: SharePickerDelegate?
     var onFirstFrameShown: (() -> Void)?
+    var isWaitingForFirstFrameToMakeKey = false
     var presentationStartedAt: CFAbsoluteTime = 0
     var onInputReady: (() -> Void)?
     var captureAsset: CaptureImageAsset?
@@ -117,8 +118,7 @@ class OverlayWindowController {
         self.overlayView = view
         view.onFirstFrameDrawn = { [weak self] in
             CaptureDiagnostics.log("[macshot-perf][OWC.init] onFirstFrameDrawn screen=\(self?.screen.localizedName ?? "?")")
-            self?.onFirstFrameShown?()
-            self?.onFirstFrameShown = nil
+            self?.firstFrameDidDraw()
         }
         perf.finish()
     }

@@ -5,6 +5,8 @@ import Cocoa
 final class OverlayWindowController {
     var isDismissed = false
     var presentationStartedAt: CFAbsoluteTime = 0
+    var isWaitingForFirstFrameToMakeKey = false
+    var onFirstFrameShown: (() -> Void)?
     var onInputReady: (() -> Void)?
     var captureAsset: NSObject?
     var overlayWindow: OverlayWindow?
@@ -18,6 +20,7 @@ final class PresentationTestView: NSView {
     var drewCapture = false
     var hoverRefreshCount = 0
     var hasEmittedFirstFrame: Bool { drewCapture }
+    var onFirstFrameDrawn: (() -> Void)?
 
     func refreshWindowSnapHoverAtMouseLocation() { hoverRefreshCount += 1 }
 
@@ -25,7 +28,10 @@ final class PresentationTestView: NSView {
         if screenshotImage != nil && !suppressBackdropUntilCapture {
             NSColor.red.setFill()
             bounds.fill()
-            drewCapture = true
+            if !drewCapture {
+                drewCapture = true
+                onFirstFrameDrawn?()
+            }
         }
     }
 }
@@ -35,8 +41,8 @@ final class PresentationTestWindow: OverlayWindow {
     var promoted = false
 
     override func makeKeyAndOrderFront(_ sender: Any?) {
-        precondition((contentView as? PresentationTestView)?.screenshotImage != nil,
-                     "截图数据就绪前接管了键盘焦点")
+        precondition((contentView as? PresentationTestView)?.drewCapture == true,
+                     "截图首帧绘制前接管了键盘焦点，系统菜单可能短暂消失")
         promoted = true
         super.makeKeyAndOrderFront(sender)
     }
@@ -81,6 +87,12 @@ struct OverlayPresentationTests {
         let controller = OverlayWindowController()
         controller.overlayWindow = window
         controller.overlayView = view
+        view.onFirstFrameDrawn = { [weak controller, weak window] in
+            controller?.firstFrameDidDraw()
+            controller?.makeKey()
+            precondition(window?.promoted == false && window?.ignoresMouseEvents == true,
+                         "首帧尚在绘制时接管了输入")
+        }
 
         controller.presentWindow(window, acceptInputIfReady: false)
         controller.makeKey()
@@ -100,6 +112,9 @@ struct OverlayPresentationTests {
         view.suppressBackdropUntilCapture = false
         view.needsDisplay = true
         controller.makeKey()
+        controller.makeKey()
+        precondition(!window.promoted && window.ignoresMouseEvents,
+                     "首帧绘制前接管了输入")
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
         precondition(view.drewCapture && !window.ignoresMouseEvents,
                      "截图背景或输入未就绪")
