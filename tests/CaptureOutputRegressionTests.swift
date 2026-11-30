@@ -59,6 +59,7 @@ struct CaptureOutputRegressionTests {
         try await testConcurrentSave(in: root.appendingPathComponent("save"))
         try await testHistoryTransactions(in: root.appendingPathComponent("history"))
         try await testPendingHistoryActions(in: root.appendingPathComponent("history-pending"))
+        try await testSharePreparation()
         try await testVisionCancellation()
         testManualSettlement()
         testStripRendering()
@@ -180,24 +181,45 @@ struct CaptureOutputRegressionTests {
         precondition(NSBitmapImageRep(data: stored)?.pixelsWide == 37)
         let thumb = ScreenshotHistory.loadThumbnailInBackground(historyDir: directory, fileStem: entry.fileStem)
         precondition(thumb != nil)
+        let preview = ScreenshotHistory.loadPreviewInBackground(historyDir: directory, fileStem: entry.fileStem, fileExtension: "png")
+        precondition(preview != nil)
+        precondition(ScreenshotHistory.loadPreviewInBackground(
+            historyDir: directory, fileStem: entry.fileStem, fileExtension: "png"
+        ) === preview)
         precondition(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("\(entry.fileStem)_raw.png").path))
 
         // 删除、替换和落盘失败都要结束已排队的预览，不能打开错误版本。
         do {
             queue.suspend()
             defer { queue.resume() }
-            history.updateEntry(id: id, compositedImage: image, rawImage: nil, annotations: nil)
+            weak var stalePixels: CGImage?
+            autoreleasepool {
+                let pixels = makeImage(width: 48, height: 18, stripes: [CGColor(gray: 0.2, alpha: 1)])
+                history.updateEntry(
+                    id: id, compositedImage: NSImage(cgImage: pixels, size: .zero), rawImage: nil, annotations: nil
+                )
+                stalePixels = history.pendingPNG(for: history.entries[0])?.image
+            }
+            precondition(stalePixels != nil)
             let stale = history.entries[0]
             var staleResults: [URL?] = []
             history.withFileURL(for: stale) { staleResults.append($0) }
             history.updateEntry(id: id, compositedImage: image, rawImage: nil, annotations: nil)
             precondition(staleResults.count == 1 && staleResults[0] == nil)
+            precondition(stalePixels == nil, "被覆盖的待写任务不应继续持有旧像素")
             let latest = history.entries[0]
             var removedResults: [URL?] = []
             history.withFileURL(for: latest) { removedResults.append($0) }
             history.removeEntry(id: id)
             precondition(removedResults.count == 1 && removedResults[0] == nil)
+            precondition(ScreenshotHistory.cachedPreview(
+                historyDir: directory, fileStem: entry.fileStem, fileExtension: "png"
+            ) == nil)
         }
+        await withCheckedContinuation { continuation in queue.async { continuation.resume() } }
+        precondition(ScreenshotHistory.loadPreviewInBackground(
+            historyDir: directory, fileStem: entry.fileStem, fileExtension: "png"
+        ) == nil, "删除历史后不应命中预览缓存")
 
         let index = directory.appendingPathComponent("index.json")
         try FileManager.default.removeItem(at: index)
@@ -208,6 +230,49 @@ struct CaptureOutputRegressionTests {
         try await waitUntil { failedResults.count == 1 }
         precondition(failedResults[0] == nil && history.entries.isEmpty)
         print("历史未写盘：Quick Look 延后、拖拽 PNG 可交付、删除与失败不会打开错误版本、旧卡片小图可读、填充矩形不保留原图")
+        print("历史性能：队列阻塞时覆盖立即释放旧像素，重复访问命中预览，删除时淘汰预览")
+    }
+
+    @MainActor
+    private static func testSharePreparation() async throws {
+        let queue = DispatchQueue(label: "test.share.prepare")
+        let share = ShareImagePreparation(queue: queue)
+        let source = makeImage(width: 51, height: 27, stripes: [CGColor(gray: 0.5, alpha: 1)])
+        let image = NSImage(cgImage: source, size: .zero)
+        let folder = FileManager.default.temporaryDirectory
+        let before = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+
+        queue.suspend()
+        share.start(image, format: .png) { _, _ in preconditionFailure("取消排队不应回调") }
+        precondition(share.isPreparing)
+        share.cancel()
+        queue.resume()
+        queue.sync {}
+        let afterQueuedCancel = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        precondition(Set(afterQueuedCancel) == Set(before))
+
+        share.start(image, format: .png) { _, _ in preconditionFailure("取消已写盘的请求不应回调") }
+        share.start(image, format: .png) { _, _ in preconditionFailure("正在准备时不应加入重复请求") }
+        queue.sync {}
+        let files = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        let written = Set(files).subtracting(before)
+        precondition(written.count == 1)
+        let canceledURL = folder.appendingPathComponent(written.first!)
+        share.cancel()
+        try await waitUntil { !FileManager.default.fileExists(atPath: canceledURL.path) }
+
+        let url = await withCheckedContinuation { continuation in
+            share.start(image, format: .png) { url, returnedImage in
+                precondition(Thread.isMainThread && image === returnedImage && !share.isPreparing)
+                continuation.resume(returning: url)
+            }
+            precondition(share.isPreparing)
+        }!
+        defer { TemporaryFileManager.removeTemporaryFile(at: url) }
+        precondition(url.pathExtension == "png")
+        let encoded = NSBitmapImageRep(data: try Data(contentsOf: url))
+        precondition(encoded?.pixelsWide == 51 && encoded?.pixelsHigh == 27)
+        print("分享：主线程接收完整 PNG，重复请求忽略，取消排队不写盘，取消已写盘请求会清理临时文件")
     }
 
     @MainActor

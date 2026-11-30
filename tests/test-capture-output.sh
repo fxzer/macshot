@@ -14,12 +14,14 @@ swiftc -parse-as-library -O \
   "$TEST_ROOT/macshot/Services/FilenameTemplate.swift" \
   "$TEST_ROOT/macshot/Services/ImageSaveService.swift" \
   "$TEST_ROOT/macshot/Services/PasteboardWriter.swift" \
+  "$TEST_ROOT/macshot/Services/ShareImagePreparation.swift" \
+  "$TEST_ROOT/macshot/Services/TemporaryFileManager.swift" \
   "$TEST_ROOT/macshot/Services/VisionOCR.swift" \
   "$TEST_ROOT/macshot/Store/ScreenshotHistory.swift" \
   "$TEST_ROOT/macshot/UI/Windows/HistoryDragFilePromise.swift" \
   "$TEST_ROOT/tests/CaptureOutputRegressionTests.swift" \
   -o "$TEST_DIR/capture-output-tests"
 
-"$TEST_DIR/capture-output-tests" \
+TMPDIR="$TEST_DIR/" "$TEST_DIR/capture-output-tests" \
   -sharedTokenFormat same -sharedTokenFormatMigrationVersion 1 \
   -historySize 10 -keepEditableRedactionHistory NO
