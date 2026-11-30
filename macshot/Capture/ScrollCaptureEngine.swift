@@ -12,7 +12,7 @@ import Vision
 ///   = content has truly stopped rendering. Zero tolerance, no false positives.
 /// - **Timer-driven `captureAndCompare`** on a dedicated serial queue — consistent
 ///   timing, no main-thread contention.
-/// - **Incremental stitching** — new content is merged into `mergedImage` immediately
+/// - **Incremental stitching** — retain only accepted strips, then flatten once.
 ///   after each match, keeping memory bounded (no storing all raw strips).
 /// - **Vision-only offset detection** — `VNTranslationalImageRegistrationRequest`
 ///   for pixel-precise scroll offset measurement.
@@ -28,7 +28,6 @@ final class ScrollCaptureEngine {
     // MARK: - Public state
 
     private(set) var stripCount: Int = 0
-    private(set) var stitchedImage: CGImage?
     private(set) var stitchedPixelSize: CGSize = .zero
     // MARK: - Lifecycle state machine
 
@@ -36,6 +35,7 @@ final class ScrollCaptureEngine {
         case idle
         case preparing
         case active
+        case finishing
         case stopped
     }
 
@@ -45,8 +45,7 @@ final class ScrollCaptureEngine {
 
     /// Current estimated total height of the final image (points).
     var estimatedTotalHeight: CGFloat {
-        guard let merged = mergedImage else { return 0 }
-        return CGFloat(merged.height) / backingScale
+        stitchedPixelSize.height / backingScale
     }
 
     // MARK: - Callbacks
@@ -78,8 +77,9 @@ final class ScrollCaptureEngine {
 
     // Frame state
     private var shotA: CGImage?          // previous frame
-    private var shotB: CGImage?          // current frame
-    private var mergedImage: CGImage?    // accumulated stitched result
+    private var strips: [ScrollCaptureStrip] = []
+    private var finishTask: Task<Void, Never>?
+    private var manualSettlement = ScrollCaptureSettlement()
     private var headerHeight: Int = 0    // frozen header height in pixels
     private var headerDetectionDone: Bool = false
     private var headerDetectionSamples: Int = 0
@@ -91,7 +91,6 @@ final class ScrollCaptureEngine {
     // Match tracking
     private var matchNotFoundCount: Int = 0
     private let maxMatchNotFound: Int = 8  // stop after 8 consecutive failures
-    private var didReportFirstMatch: Bool = false
     private var hasScrolledOnce: Bool = false
     private var consecutiveZeroShifts: Int = 0
     private let maxZeroShiftsBeforeStop: Int = 6
@@ -134,7 +133,6 @@ final class ScrollCaptureEngine {
     private var targetAppPID: pid_t = 0
 
     // CGWindowList capture config
-    private var targetWindowID: CGWindowID = kCGNullWindowID
     private var captureRectCG: CGRect = .zero  // CG coordinates (top-left origin)
 
     // MARK: - Init
@@ -171,6 +169,7 @@ final class ScrollCaptureEngine {
 
         // Capture first settled frame
         guard let firstFrame = await captureSettledFrame() else {
+            guard sessionState == .preparing else { return }
             sessionState = .stopped
             onSessionDone?(nil)
             return
@@ -181,28 +180,36 @@ final class ScrollCaptureEngine {
             return
         }
 
-        sessionState = .active
         shotA = firstFrame
-        shotB = nil
-        mergedImage = firstFrame
+        let height = maxScrollHeight > 0 ? min(firstFrame.height, maxScrollHeight) : firstFrame.height
+        guard let firstStrip = await makeStrip(from: firstFrame, rows: height, initial: true) else {
+            guard sessionState == .preparing else { return }
+            sessionState = .stopped
+            onSessionDone?(nil)
+            return
+        }
+        guard sessionState == .preparing else { return }
+        sessionState = .active
+        strips = [firstStrip]
         headerHeight = 0
         headerDetectionDone = false
         headerDetectionSamples = 0
         rightMarginPx = 0
         rightMarginDetected = false
         matchNotFoundCount = 0
-        didReportFirstMatch = false
         hasScrolledOnce = false
         consecutiveZeroShifts = 0
         frozenTopHeight = 0
         stripCount = 1
 
-        stitchedImage = firstFrame
-        stitchedPixelSize = CGSize(width: CGFloat(firstFrame.width), height: CGFloat(firstFrame.height))
-        emitPreview()
+        stitchedPixelSize = CGSize(width: CGFloat(firstFrame.width), height: CGFloat(height))
+        await emitPreview()
+        guard isActive else { return }
         onStripAdded?(stripCount)
 
-        if autoScrollEnabled {
+        if reachedHeightLimit {
+            stopSession()
+        } else if autoScrollEnabled {
             startAutoScroll()
         } else {
             startManualScrollMonitors()
@@ -210,44 +217,71 @@ final class ScrollCaptureEngine {
     }
 
     func stopSession() {
-        guard sessionState == .preparing || sessionState == .active else { return }
-        let wasActive = sessionState == .active
-        sessionState = .stopped
-
-        autoScrollTask?.cancel(); autoScrollTask = nil
-        settlementTimer?.invalidate(); settlementTimer = nil
-        pendingCaptureTask?.cancel(); pendingCaptureTask = nil
-        if let m = scrollMonitorGlobal { NSEvent.removeMonitor(m); scrollMonitorGlobal = nil }
-        if let m = scrollMonitorLocal  { NSEvent.removeMonitor(m); scrollMonitorLocal  = nil }
-        autoScrollActive = false
-
-        if wasActive {
-            // Deliver final image
-            let finalImage: NSImage?
-            if let cg = mergedImage {
-                let ptSize = CGSize(width: CGFloat(cg.width) / backingScale,
-                                    height: CGFloat(cg.height) / backingScale)
-                finalImage = NSImage(cgImage: cg, size: ptSize)
-            } else {
-                finalImage = nil
-            }
-            onSessionDone?(finalImage)
+        guard sessionState == .preparing || isActive else { return }
+        let wasPreparing = sessionState == .preparing
+        if !autoScrollActive && !reachedHeightLimit {
+            manualSettlement.finishScrolling()
         } else {
+            manualSettlement.cancel()
+        }
+        autoScrollActive = false
+        stopAcceptingFrames()
+        guard !wasPreparing else {
+            sessionState = .stopped
             onSessionDone?(nil)
+            return
+        }
+
+        sessionState = .finishing
+        continueAfterFrame()
+    }
+
+    private func stopAcceptingFrames() {
+        settlementTimer?.invalidate()
+        settlementTimer = nil
+        if let monitor = scrollMonitorGlobal { NSEvent.removeMonitor(monitor); scrollMonitorGlobal = nil }
+        if let monitor = scrollMonitorLocal { NSEvent.removeMonitor(monitor); scrollMonitorLocal = nil }
+    }
+
+    private func continueAfterFrame() {
+        guard canProcessAcceptedFrame, !isCapturing else { return }
+        if !autoScrollActive && !reachedHeightLimit && manualSettlement.takeReadyFrame(isCapturing: isCapturing) {
+            queueManualCapture(settled: true)
+            return
+        }
+        guard sessionState == .finishing, finishTask == nil else { return }
+        let parts = strips
+        let size = stitchedPixelSize
+        finishTask = Task { [weak self] in
+            guard let self else { return }
+            let image = await renderStrips(parts, size: size, isPreview: false)
+            guard sessionState == .finishing, !Task.isCancelled else { return }
+            sessionState = .stopped
+            strips.removeAll()
+            let final = image.map {
+                NSImage(cgImage: $0, size: CGSize(width: size.width / self.backingScale, height: size.height / self.backingScale))
+            }
+            onSessionDone?(final)
         }
     }
 
     func cancelSession() {
-        guard sessionState == .preparing || sessionState == .active else { return }
+        guard sessionState != .stopped else { return }
         sessionState = .stopped
-
-        autoScrollTask?.cancel(); autoScrollTask = nil
-        settlementTimer?.invalidate(); settlementTimer = nil
-        pendingCaptureTask?.cancel(); pendingCaptureTask = nil
-        if let m = scrollMonitorGlobal { NSEvent.removeMonitor(m); scrollMonitorGlobal = nil }
-        if let m = scrollMonitorLocal  { NSEvent.removeMonitor(m); scrollMonitorLocal  = nil }
         autoScrollActive = false
+        manualSettlement.cancel()
+        stopAcceptingFrames()
+        autoScrollTask?.cancel()
+        pendingCaptureTask?.cancel()
+        finishTask?.cancel()
+        strips.removeAll()
     }
+
+    private var reachedHeightLimit: Bool {
+        maxScrollHeight > 0 && stitchedPixelSize.height >= CGFloat(maxScrollHeight)
+    }
+
+    private var canProcessAcceptedFrame: Bool { isActive || sessionState == .finishing }
 
     // MARK: - Target window/app management
 
@@ -276,7 +310,6 @@ final class ScrollCaptureEngine {
             )
             guard cgRect.contains(centerPoint) else { continue }
 
-            targetWindowID = CGWindowID(winID)
             if let pid = info[kCGWindowOwnerPID as String] as? pid_t {
                 targetAppPID = pid
             }
@@ -293,13 +326,23 @@ final class ScrollCaptureEngine {
 
     /// Captures the screen region using CGWindowListCreateImageFromArray (excluding all own windows)
     /// or CGWindowListCreateImage as fallback.
-    private func captureFrame() -> CGImage? {
-        let excludeSet = Set(excludedWindowIDs)
+    private func captureFrame() async -> CGImage? {
+        let rect = captureRectCG
+        let excluded = excludedWindowIDs
+        return await withCheckedContinuation { continuation in
+            captureQueue.async {
+                continuation.resume(returning: Self.captureFrame(rect: rect, excluding: excluded))
+            }
+        }
+    }
+
+    nonisolated private static func captureFrame(rect: CGRect, excluding excluded: [CGWindowID]) -> CGImage? {
+        let excludeSet = Set(excluded)
         let imageOption: CGWindowImageOption = [.boundsIgnoreFraming, .bestResolution]
 
         if !excludeSet.isEmpty,
            let image = WindowListDisplaySnapshot.captureRegion(
-               captureRectCG,
+               rect,
                excludingWindowIDs: excludeSet,
                imageOption: imageOption
            ) {
@@ -307,10 +350,10 @@ final class ScrollCaptureEngine {
         }
 
         let listOption: CGWindowListOption = excludeSet.isEmpty ? [.optionOnScreenOnly] : [.optionOnScreenBelowWindow]
-        let windowID = excludeSet.isEmpty ? kCGNullWindowID : lowestExcludedWindowID(in: excludeSet)
+        let windowID = excludeSet.isEmpty ? kCGNullWindowID : lowestExcludedWindowID(in: excludeSet, fallback: excluded.last ?? kCGNullWindowID)
 
         guard let image = CGWindowListCreateImage(
-            captureRectCG, listOption, windowID, imageOption
+            rect, listOption, windowID, imageOption
         ) else { return nil }
 
         return image
@@ -318,7 +361,7 @@ final class ScrollCaptureEngine {
 
     /// Returns the lowest (backmost) window ID in `excludeSet` according to front-to-back
     /// window server ordering, so `.optionOnScreenBelowWindow` excludes all own windows.
-    private func lowestExcludedWindowID(in excludeSet: Set<CGWindowID>) -> CGWindowID {
+    nonisolated private static func lowestExcludedWindowID(in excludeSet: Set<CGWindowID>, fallback: CGWindowID) -> CGWindowID {
         if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] {
             var lowest: CGWindowID?
             for info in list {
@@ -328,7 +371,7 @@ final class ScrollCaptureEngine {
             }
             if let lowest { return lowest }
         }
-        return excludedWindowIDs.last ?? kCGNullWindowID
+        return fallback
     }
 
     /// Captures a settled frame: grabs frames until two consecutive raw pixel buffers
@@ -339,7 +382,8 @@ final class ScrollCaptureEngine {
         var waitNs: UInt64 = 10_000_000  // 10ms
 
         for _ in 0..<30 {
-            guard let cg = captureFrame() else {
+            guard sessionState == .preparing else { return nil }
+            guard let cg = await captureFrame() else {
                 try? await Task.sleep(nanoseconds: 30_000_000)
                 continue
             }
@@ -407,7 +451,11 @@ final class ScrollCaptureEngine {
 
     /// Core auto-scroll loop: scroll → captureAndCompare → repeat.
     private func autoScrollLoop(linesPerTick: Int32, burstCount: Int) async {
-        while isActive && autoScrollActive {
+        while isActive && autoScrollActive && !Task.isCancelled {
+            guard !isCapturing else {
+                try? await Task.sleep(nanoseconds: 10_000_000)
+                continue
+            }
             // Post scroll event(s)
             for _ in 0..<burstCount {
                 if let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
@@ -417,7 +465,11 @@ final class ScrollCaptureEngine {
             }
 
             // captureAndCompare: settle, capture, compare, stitch
+            isCapturing = true
             let success = await captureAndCompare()
+            isCapturing = false
+            continueAfterFrame()
+            guard isActive, autoScrollActive, !Task.isCancelled else { return }
 
             if !success {
                 matchNotFoundCount += 1
@@ -429,14 +481,6 @@ final class ScrollCaptureEngine {
                 matchNotFoundCount = 0
             }
 
-            // Check max height
-            if let merged = mergedImage, maxScrollHeight > 0 {
-                if merged.height >= maxScrollHeight {
-                    stopSession()
-                    return
-                }
-            }
-
             // Small breathing room
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -446,7 +490,7 @@ final class ScrollCaptureEngine {
     /// Waits for pixel-perfect settlement via raw pixel byte comparison, then computes
     /// the scroll offset via Vision and merges new content into the accumulated image.
     /// Returns true if a match was found, false if no shift detected.
-    private func captureAndCompare() async -> Bool {
+    private func captureAndCompare(manualSettlement: Bool = false) async -> Bool {
         // Initial delay for scroll animation to begin
         try? await Task.sleep(nanoseconds: 50_000_000)  // 50ms
 
@@ -456,9 +500,9 @@ final class ScrollCaptureEngine {
         var waitNs: UInt64 = 12_000_000
 
         for _ in 0..<30 {
-            guard isActive else { return false }
+            guard canProcessAcceptedFrame else { return false }
 
-            guard let cg = captureFrame() else {
+            guard let cg = await captureFrame() else {
                 try? await Task.sleep(nanoseconds: 30_000_000)
                 continue
             }
@@ -481,9 +525,7 @@ final class ScrollCaptureEngine {
         }
 
         guard let currentFrame = settledCG else { return false }
-        guard let previousFrame = shotA ?? mergedImage?.cropping(to: CGRect(
-            x: 0, y: 0, width: currentFrame.width, height: currentFrame.height
-        )) else {
+        guard let previousFrame = shotA else {
             shotA = currentFrame
             return false
         }
@@ -497,7 +539,7 @@ final class ScrollCaptureEngine {
         guard let offset = await visionShift(current: currentFrame, previous: previousFrame) else {
             shotA = currentFrame
             consecutiveZeroShifts += 1
-            if hasScrolledOnce && consecutiveZeroShifts >= maxZeroShiftsBeforeStop {
+            if !manualSettlement && hasScrolledOnce && consecutiveZeroShifts >= maxZeroShiftsBeforeStop {
                 stopSession()
             }
             return false
@@ -510,7 +552,7 @@ final class ScrollCaptureEngine {
         }
 
         // Need minimum shift to avoid noise
-        let minShift = currentFrame.height / 10
+        let minShift = manualSettlement || sessionState == .finishing ? 1 : max(1, currentFrame.height / 10)
         if offsetPx < minShift {
             // Don't update shotA — let shifts accumulate
             return false
@@ -524,93 +566,39 @@ final class ScrollCaptureEngine {
             await detectHeader(current: currentFrame, previous: previousFrame, shiftPx: offsetPx)
         }
 
-        // Incremental stitch: merge new content into mergedImage
-        await mergeNewContent(currentFrame: currentFrame, offsetPx: offsetPx)
-
+        // Append the accepted strip in order.
+        guard await appendStrip(from: currentFrame, offset: offsetPx) else { return false }
         shotA = currentFrame
-        stripCount += 1
-        didReportFirstMatch = true
-
-        emitPreview()
-        onStripAdded?(stripCount)
 
         return true
     }
 
-    /// Merges the newly-scrolled content from `currentFrame` into `mergedImage`.
-    /// The new content (bottom `offsetPx` rows of the frame) is placed at y=0
-    /// (image bottom / page bottom), and the existing accumulated image is
-    /// shifted above it at y=offsetPx (image top / page top). This produces a
-    /// continuous page from top to bottom.
-    ///
-    /// The strip is cropped `overlap` rows taller than `offsetPx` (extending 1 row
-    /// up into the overlap region with `existing`) and drawn *after* `existing`,
-    /// so the newer frame overwrites that 1 row. This hides any sub-pixel seam
-    /// caused by Vision's fractional offset being rounded to an integer.
-    ///
-    /// CGContext uses bottom-left origin: y=0 → displayed at image bottom,
-    /// higher y → displayed higher (image top). New content is page-bottom
-    /// content that just scrolled into view, so it goes at y=0. Older
-    /// accumulated content is page-top content shifted above.
-    ///
-    /// Note: `headerHeight` is intentionally NOT consulted here. Sticky-header
-    /// handling is confined to `visionShift` (which crops the frozen top rows out
-    /// of the registration inputs) and to `frozenTopHeight` reporting. The strip
-    /// is always the bottom `offsetPx` rows of the frame, which is correct with
-    /// or without a frozen header: a frozen header sits at the top of the frame
-    /// and never reaches the bottom strip, so it's naturally excluded.
-    private func mergeNewContent(currentFrame: CGImage, offsetPx: Int) async {
-        guard let existing = mergedImage else {
-            mergedImage = currentFrame
-            return
+    private func appendStrip(from frame: CGImage, offset: Int) async -> Bool {
+        let currentHeight = Int(stitchedPixelSize.height)
+        let availableRows = maxScrollHeight > 0 ? maxScrollHeight - currentHeight : offset
+        let rows = min(offset, availableRows)
+        guard canProcessAcceptedFrame, rows > 0, offset <= frame.height,
+              frame.width == Int(stitchedPixelSize.width),
+              let strip = await makeStrip(from: frame, rows: rows, offset: offset),
+              canProcessAcceptedFrame else { return false }
+        strips.append(strip)
+        stitchedPixelSize.height += CGFloat(rows)
+        stripCount = strips.count
+        if isActive {
+            await emitPreview()
+            guard isActive else { return true }
+            onStripAdded?(stripCount)
+            if reachedHeightLimit { stopSession() }
         }
+        return true
+    }
 
-        let w = currentFrame.width
-        let existingH = existing.height
-        let newRows = offsetPx
-        guard newRows > 0, newRows <= currentFrame.height else { return }
-
-        // 1px overlap bias: extend the strip upward by one row so it covers the
-        // bottom row of `existing`, hiding any rounding error in the Vision offset.
-        let overlap = 1
-        let stripHeight = min(newRows + overlap, currentFrame.height)
-        let totalH = existingH + newRows
-
-        let merged: CGImage? = await withCheckedContinuation { cont in
+    private func makeStrip(from frame: CGImage, rows: Int, offset: Int = 0, initial: Bool = false) async -> ScrollCaptureStrip? {
+        await withCheckedContinuation { continuation in
             captureQueue.async {
-                autoreleasepool {
-                    // Display P3 so wide-gamut captures keep their gamut through stitching.
-                    let cs = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
-                    let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-                    guard let ctx = CGContext(data: nil, width: w, height: totalH,
-                                              bitsPerComponent: 8, bytesPerRow: w * 4,
-                                              space: cs, bitmapInfo: bitmapInfo) else {
-                        cont.resume(returning: nil)
-                        return
-                    }
-
-                    let stripY = currentFrame.height - stripHeight
-                    guard stripY >= 0,
-                          let strip = currentFrame.cropping(to: CGRect(
-                              x: 0, y: stripY, width: w, height: stripHeight)) else {
-                        cont.resume(returning: nil)
-                        return
-                    }
-
-                    // Draw existing first (at y=newRows), then the strip on top (y=0,
-                    // height=stripHeight) so the strip's top `overlap` rows overwrite
-                    // existing's bottom rows and hide the seam.
-                    ctx.draw(existing, in: CGRect(x: 0, y: newRows, width: w, height: existingH))
-                    ctx.draw(strip, in: CGRect(x: 0, y: 0, width: w, height: stripHeight))
-                    cont.resume(returning: ctx.makeImage())
-                }
+                continuation.resume(returning: ScrollCaptureStrip.make(from: frame, rows: rows, offset: offset, initial: initial))
             }
         }
-
-        guard let merged = merged else { return }
-        mergedImage = merged
-        stitchedImage = merged
-        stitchedPixelSize = CGSize(width: CGFloat(w), height: CGFloat(totalH))
     }
 
     private func stopAutoScroll() {
@@ -619,6 +607,7 @@ final class ScrollCaptureEngine {
     }
 
     func toggleAutoScroll() {
+        guard isActive else { return }
         if autoScrollActive {
             stopAutoScroll()
             startManualScrollMonitors()
@@ -626,6 +615,7 @@ final class ScrollCaptureEngine {
             if let m = scrollMonitorGlobal { NSEvent.removeMonitor(m); scrollMonitorGlobal = nil }
             if let m = scrollMonitorLocal  { NSEvent.removeMonitor(m); scrollMonitorLocal  = nil }
             settlementTimer?.invalidate(); settlementTimer = nil
+            manualSettlement.cancel()
             startAutoScroll()
         }
     }
@@ -645,12 +635,17 @@ final class ScrollCaptureEngine {
     private func onManualScrollEvent() {
         guard isActive else { return }
 
-        // After scrolling stops, do a final settled capture (TIFF comparison)
         settlementTimer?.invalidate()
-        settlementTimer = Timer.scheduledTimer(withTimeInterval: settlementInterval, repeats: false) { [weak self] _ in
-            guard let self = self else { return }
-            Task { @MainActor in await self.settledCapture() }
+        let generation = manualSettlement.schedule()
+        let timer = Timer(timeInterval: settlementInterval, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.isActive, !self.autoScrollActive else { return }
+                self.manualSettlement.timerFired(for: generation)
+                self.continueAfterFrame()
+            }
         }
+        settlementTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
 
         // During scrolling, grab and process frames immediately at a fixed interval —
         // no TIFF settlement. This ensures we capture content continuously even with
@@ -660,21 +655,29 @@ final class ScrollCaptureEngine {
         guard now - lastCaptureTime >= manualCaptureInterval else { return }
         lastCaptureTime = now
 
-        Task { [weak self] in
-            guard let self = self else { return }
-            await self.grabAndProcess()
+        queueManualCapture(settled: false)
+    }
+
+    private func queueManualCapture(settled: Bool) {
+        guard !isCapturing else { return }
+        isCapturing = true
+        pendingCaptureTask = Task { [weak self] in
+            guard let self else { return }
+            if canProcessAcceptedFrame {
+                if settled { _ = await captureAndCompare(manualSettlement: true) }
+                else { await grabAndProcess() }
+            }
+            pendingCaptureTask = nil
+            isCapturing = false
+            continueAfterFrame()
         }
     }
 
     /// Immediate frame grab + process during active scrolling. No TIFF settlement —
     /// just captures whatever is on screen right now and tries to stitch it.
     private func grabAndProcess() async {
-        guard isActive, !isCapturing else { return }
-        isCapturing = true
-        defer { isCapturing = false }
-
-        guard let currentFrame = captureFrame() else { return }
-        guard let previousFrame = shotA ?? mergedImage else {
+        guard let currentFrame = await captureFrame(), canProcessAcceptedFrame else { return }
+        guard let previousFrame = shotA else {
             shotA = currentFrame
             return
         }
@@ -704,23 +707,7 @@ final class ScrollCaptureEngine {
             await detectHeader(current: currentFrame, previous: previousFrame, shiftPx: offsetPx)
         }
 
-        await mergeNewContent(currentFrame: currentFrame, offsetPx: offsetPx)
-
-        shotA = currentFrame
-        stripCount += 1
-        didReportFirstMatch = true
-
-        emitPreview()
-        onStripAdded?(stripCount)
-    }
-
-    /// Final settled capture after scrolling stops — uses full TIFF settlement.
-    private func settledCapture() async {
-        guard isActive, !isCapturing else { return }
-        isCapturing = true
-        defer { isCapturing = false }
-
-        let _ = await captureAndCompare()
+        if await appendStrip(from: currentFrame, offset: offsetPx) { shotA = currentFrame }
     }
 
     // MARK: - Vision shift detection
@@ -940,10 +927,18 @@ final class ScrollCaptureEngine {
 
     // MARK: - Preview
 
-    private func emitPreview() {
-        guard let cg = mergedImage, let callback = onPreviewUpdated else { return }
-        let ptSize = CGSize(width: CGFloat(cg.width) / backingScale,
-                            height: CGFloat(cg.height) / backingScale)
-        callback(NSImage(cgImage: cg, size: ptSize))
+    private func emitPreview() async {
+        guard let callback = onPreviewUpdated else { return }
+        let size = stitchedPixelSize
+        guard let cg = await renderStrips(strips, size: size, isPreview: true), isActive else { return }
+        callback(NSImage(cgImage: cg, size: CGSize(width: cg.width, height: cg.height)))
+    }
+
+    private func renderStrips(_ strips: [ScrollCaptureStrip], size: CGSize, isPreview: Bool) async -> CGImage? {
+        await withCheckedContinuation { continuation in
+            captureQueue.async {
+                continuation.resume(returning: ScrollCaptureStrip.render(strips, size: size, isPreview: isPreview))
+            }
+        }
     }
 }
