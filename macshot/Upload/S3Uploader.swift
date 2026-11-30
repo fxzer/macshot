@@ -41,23 +41,6 @@ final class S3Uploader {
 
     var isConfigured: Bool { config.isValid }
 
-    // MARK: - Upload Image
-
-    func uploadImage(
-        _ image: NSImage,
-        progress: ((Double) -> Void)? = nil,
-        completion: @escaping (Result<String, Error>) -> Void
-    ) {
-        guard let data = ImageEncoder.encode(image) else {
-            completion(.failure(S3Error.encodingFailed))
-            return
-        }
-        let ext = ImageEncoder.fileExtension
-        let mime = ImageEncoder.utType.preferredMIMEType ?? "application/octet-stream"
-        let filename = FilenameTemplateEngine.makeFilename(kind: .screenshot, fileExtension: ext)
-        upload(data: data, filename: filename, contentType: mime, progress: progress, completion: completion)
-    }
-
     // MARK: - Core Upload
 
     func upload(

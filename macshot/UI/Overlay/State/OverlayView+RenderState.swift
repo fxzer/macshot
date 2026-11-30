@@ -212,14 +212,23 @@ extension OverlayView {
         )
     }
 
-    func drawAnnotationListLive(_ annotations: [Annotation], in context: NSGraphicsContext) {
+    func drawAnnotationListLive(
+        _ annotations: [Annotation], in context: NSGraphicsContext,
+        forExport: Bool = false, stitchedCanvasBounds: NSRect? = nil
+    ) {
         for annotation in annotations {
             if annotation.tool != .pixelate && annotation.tool != .blur {
-                annotation.draw(in: context)
+                annotation.draw(in: context, forExport: forExport)
             }
         }
         for annotation in annotations where annotation.tool == .pixelate || annotation.tool == .blur {
-            annotation.draw(in: context)
+            if let stitchedCanvasBounds, !captureDrawRect.contains(annotation.boundingRect) {
+                let copy = annotation.clone()
+                copy.rebakeCensor(from: context.cgContext.makeImage(), canvasBounds: stitchedCanvasBounds)
+                copy.draw(in: context, forExport: true)
+            } else {
+                annotation.draw(in: context, forExport: forExport)
+            }
         }
     }
 }

@@ -92,11 +92,11 @@ class FloatingThumbnailController: NSObject, NSDraggingSource {
 
         view.onDragStarted = { [weak self] event in self?.startDrag(event: event) }
         view.onClose    = { [weak self] in self?.dismiss() }
-        view.onCopy     = { [weak self] in self?.onCopy?();     self?.dismiss() }
-        view.onSave     = { [weak self] in self?.onSave?();     self?.dismiss() }
-        view.onPin      = { [weak self] in self?.onPin?();      self?.dismiss() }
-        view.onEdit     = { [weak self] in self?.onEdit?();     self?.dismiss() }
-        view.onUpload   = { [weak self] in self?.onUpload?();   self?.dismiss() }
+        view.onCopy     = { [weak self] in self?.onCopy?() }
+        view.onSave     = { [weak self] in self?.onSave?() }
+        view.onPin      = { [weak self] in self?.onPin?() }
+        view.onEdit     = { [weak self] in self?.onEdit?() }
+        view.onUpload   = { [weak self] in self?.onUpload?() }
         view.onCloseAll = { [weak self] in self?.onCloseAll?() }
         view.onSaveAll  = { [weak self] in self?.onSaveAll?() }
         view.onHoverEnter = { [weak self] in self?.pauseAutoDismiss() }
@@ -171,7 +171,7 @@ class FloatingThumbnailController: NSObject, NSDraggingSource {
     }
 
     func loadExportImage() -> NSImage? {
-        exportImageProvider() ?? image
+        exportImageProvider()
     }
 
     /// Animate this thumbnail to a new Y position (used when a lower thumbnail is dismissed).
@@ -213,7 +213,7 @@ class FloatingThumbnailController: NSObject, NSDraggingSource {
 
     private func startDrag(event: NSEvent) {
         guard let view = thumbnailView else { return }
-        guard let exportImage = loadExportImage() else { return }
+        guard let exportImage = loadExportImage() else { NSSound.beep(); return }
         guard let encodedData = ImageEncoder.encode(exportImage) else { return }
 
         cleanupDragTemporaryFile()

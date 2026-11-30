@@ -646,7 +646,7 @@ extension OverlayView {
                         }.map { ObjectIdentifier($0) })
                         ann.sourceImage = (ann.censorMode == .solid)
                             ? screenshotImage
-                            : (compositedImage(excluding: excluded) ?? screenshotImage)
+                            : compositedImage(excluding: excluded)
                         ann.sourceImageBounds = captureDrawRect
                     }
                     ann.bakedBlurNSImage = nil
@@ -697,6 +697,15 @@ extension OverlayView {
                 if !hasPendingAutoAction { showToolbars = true }
                 overlayDelegate?.overlayViewDidFinishSelection(selectionRect)
                 clearSelectionSizeSnapState()
+            } else if (isRegionSnapKeyHeld || event.modifierFlags.contains(.option)) && !hasRegionSnapBitmap {
+                // 预热未完成时保留原模式，避免在用户尝试点选小区域时选中整窗。
+                state = .idle
+                selectionRect = .zero
+                showToolbars = false
+                clearSelectionSizeSnapState()
+                prepareRegionSnapBitmap(onDemand: true)
+                showOverlayHint(L("Preparing region detection. Try again in a moment."))
+                return
             } else if windowSnapEnabled,
                       let snapTarget = confirmWindowSnapTarget(at: convert(event.locationInWindow, from: nil)),
                       !snapTarget.rect.isEmpty
@@ -827,7 +836,7 @@ extension OverlayView {
                             }.map { ObjectIdentifier($0) })
                             ann.sourceImage = (ann.censorMode == .solid)
                                 ? screenshotImage
-                                : (compositedImage(excluding: excluded) ?? screenshotImage)
+                                : compositedImage(excluding: excluded)
                             ann.sourceImageBounds = captureDrawRect
                         }
                         ann.bakedBlurNSImage = nil

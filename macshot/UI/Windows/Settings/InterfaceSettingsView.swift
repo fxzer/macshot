@@ -282,8 +282,13 @@ struct InterfaceSettingsView: View {
         panel.directoryURL = SaveDirectoryAccess.directoryHint()
         FilePanelPresenter.begin(panel) { response in
             guard response == .OK, let url = panel.url else { return }
-            SaveDirectoryAccess.save(url: url)
-            savePath = url.path
+            do {
+                try SaveDirectoryAccess.save(url: url)
+                savePath = url.path
+            } catch {
+                let alert = NSAlert(error: error)
+                alert.runModal()
+            }
         }
     }
 }

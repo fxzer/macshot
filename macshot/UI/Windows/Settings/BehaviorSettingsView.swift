@@ -60,6 +60,11 @@ struct BehaviorSettingsView: View {
                     binding: $screenshotUploadAndCopyLink,
                     title: L("Upload and copy link")
                 )
+                if screenshotUploadAndCopyLink {
+                    Text(L("Completed screenshots are uploaded automatically to the selected provider without a prompt."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 actionRow(
                     binding: $screenshotPinToScreen,
                     title: L("Pin to screen")
@@ -112,9 +117,7 @@ struct BehaviorSettingsView: View {
 
     }
 
-    private func normalized<T: Equatable>(_ value: T, allowed: [T], fallback: T) -> T {
-        allowed.contains(value) ? value : fallback
-    }
+
 
     @ViewBuilder
     private func actionRow(binding: Binding<Bool>, title: String) -> some View {

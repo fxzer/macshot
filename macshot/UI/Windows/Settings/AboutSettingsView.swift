@@ -34,7 +34,7 @@ struct AboutSettingsView: View {
             Spacer().frame(height: 12)
 
             // Description
-            Text(L("A free, open-source screenshot & screen recording tool for macOS.\nFully native — built with Swift and AppKit."))
+            Text(L("A free, open-source screenshot tool for macOS.\nFully native — built with Swift and AppKit."))
                 .font(.body)
                 .multilineTextAlignment(.center)
 

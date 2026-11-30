@@ -17,10 +17,20 @@ extension OverlayWindowController: OverlayViewDelegate {
     }
 
     func overlayViewDidCancel() {
+        guard overlayWindow?.isSavingCapture != true else { return }
         overlayDelegate?.overlayDidCancel(self)
     }
 
+    func overlayViewDidRequestCopy() {
+        completeCapture(context: .copyOnly)
+    }
+
     func overlayViewDidConfirm() {
+        completeCapture(context: .standard)
+    }
+
+    private func completeCapture(context: CaptureCompletionContext) {
+        guard overlayView?.canExportWhileRedacting() != false else { return }
         var memory = MemoryDiagnostics.makeScope(
             "OverlayWindowController.overlayViewDidConfirm",
             images: [("screenshotImage", overlayView?.screenshotImage)],
@@ -36,9 +46,7 @@ extension OverlayWindowController: OverlayViewDelegate {
         // Capture the composited image (screenshot + annotations baked in).
         // This is a single render — no double capture.
         guard let compositedImage = captureRegion() else {
-            memory.finish("captureRegion failed")
-            dismiss()
-            overlayDelegate?.overlayDidCancel(self)
+            memory.finish("captureRegion unavailable")
             return
         }
         memory.step("captureRegion", images: [("compositedImage", compositedImage)])
@@ -85,7 +93,7 @@ extension OverlayWindowController: OverlayViewDelegate {
             // For snapped windows, use the independently captured window image (transparent corners)
             // with annotations composited on top (using pre-dismiss snapshot)
             let beautifyInput = (beautifyCfg.isWindowSnap && snapWindowImg != nil)
-                ? compositeAnnotationsOnSnappedWindow(snapWindowImg!, annotations: snapshotAnnotations, selectionRect: snapshotSelRect)
+                ? compositeAnnotationsOnSnappedWindow(snapWindowImg!, annotations: snapshotAnnotations, selectionRect: snapshotSelRect) ?? finalImage
                 : finalImage
             finalImage = BeautifyRenderer.render(image: beautifyInput, config: beautifyCfg)
             memory.step("beautify applied", images: [("beautifyImage", finalImage)])
@@ -97,7 +105,7 @@ extension OverlayWindowController: OverlayViewDelegate {
             self,
             capturedImage: finalImage,
             annotationData: annotationData,
-            context: .standard,
+            context: context,
             windowTitle: capturedWindowTitle,
             pinOrigin: pinOrigin
         )
@@ -315,14 +323,16 @@ extension OverlayWindowController: OverlayViewDelegate {
     }
 
     func overlayViewDidRequestDetach() {
-        guard let view = overlayView else { return }
+        guard let view = overlayView, view.canExportWhileRedacting() else { return }
         view.commitTextFieldIfNeeded()
         let sel = view.selectionRect
 
-        // Use stitched cross-screen image if available, otherwise crop from single screen.
-        let croppedImage: NSImage? =
-            overlayDelegate?.overlayCrossScreenImage(self)
-            ?? {
+        // 编辑器接收未合成底图，随后在底图上绘制独立标注。
+        let croppedImage: NSImage?
+        if crossesDisplays {
+            croppedImage = captureAcrossDisplays(includeAnnotations: false)
+        } else {
+            croppedImage = {
                 guard let src = view.screenshotImage,
                       let srcCG = src.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
                 // Pixel-perfect crop via CGImage.cropping() — no color space
@@ -340,6 +350,7 @@ extension OverlayWindowController: OverlayViewDelegate {
                 let pointSize = NSSize(width: pxW / scale, height: pxH / scale)
                 return NSImage(cgImage: cropped, size: pointSize)
             }()
+        }
         guard let image = croppedImage else { return }
 
         // Clone annotations and shift them from overlay coords to image-relative (0,0) origin.
@@ -395,6 +406,7 @@ extension OverlayWindowController: OverlayViewDelegate {
     }
 
     func overlayViewDidRequestQuickSave() {
+        guard overlayView?.canExportWhileRedacting() != false else { return }
         var memory = MemoryDiagnostics.makeScope(
             "OverlayWindowController.quickSave",
             images: [("screenshotImage", overlayView?.screenshotImage)],
@@ -408,9 +420,7 @@ extension OverlayWindowController: OverlayViewDelegate {
         let snapWindowImg = overlayView?.snappedWindowImage
 
         guard let compositedImage = captureRegion() else {
-            memory.finish("captureRegion failed")
-            dismiss()
-            overlayDelegate?.overlayDidCancel(self)
+            memory.finish("captureRegion unavailable")
             return
         }
         memory.step("captureRegion", images: [("compositedImage", compositedImage)])
@@ -450,7 +460,7 @@ extension OverlayWindowController: OverlayViewDelegate {
         }
         if hasBeautify {
             let beautifyInput = (beautifyCfg.isWindowSnap && snapWindowImg != nil)
-                ? compositeAnnotationsOnSnappedWindow(snapWindowImg!, annotations: snapshotAnns, selectionRect: snapshotSel)
+                ? compositeAnnotationsOnSnappedWindow(snapWindowImg!, annotations: snapshotAnns, selectionRect: snapshotSel) ?? image
                 : image
             image = BeautifyRenderer.render(image: beautifyInput, config: beautifyCfg)
             memory.step("beautify applied", images: [("beautifyImage", image)])
@@ -473,6 +483,7 @@ extension OverlayWindowController: OverlayViewDelegate {
     }
 
     func overlayViewDidRequestFileSave() {
+        guard overlayView?.canExportWhileRedacting() != false else { return }
         overlayView?.commitTextFieldIfNeeded()
 
         // Snapshot post-processing config before saving. Keep the overlay alive
@@ -485,25 +496,23 @@ extension OverlayWindowController: OverlayViewDelegate {
         let snapshotAnns = overlayView?.annotations ?? []
         let snapshotSel = overlayView?.selectionRect ?? .zero
 
-        guard let rawImage = captureRegion() else {
-            dismiss()
-            overlayDelegate?.overlayDidCancel(self)
-            return
-        }
+        guard let rawImage = captureRegion() else { return }
 
         // Apply post-processing
         var image = rawImage
         if hasEffects { image = ImageEffects.apply(to: image, config: effectsCfg) }
         if hasBeautify {
             let beautifyInput = (beautifyCfg.isWindowSnap && snapWindowImg != nil)
-                ? compositeAnnotationsOnSnappedWindow(snapWindowImg!, annotations: snapshotAnns, selectionRect: snapshotSel)
+                ? compositeAnnotationsOnSnappedWindow(snapWindowImg!, annotations: snapshotAnns, selectionRect: snapshotSel) ?? image
                 : image
             image = BeautifyRenderer.render(image: beautifyInput, config: beautifyCfg)
         }
 
         let pinOrigin = selectionPinOrigin()
+        guard let unlock = lockCaptureInputForSaving() else { return }
         saveImageToDirectory(image) { [weak self] result in
-            guard let self = self else { return }
+            unlock()
+            guard let self, !self.isDismissed else { return }
             switch result {
             case .success:
                 self.overlayDelegate?.overlayDidConfirm(
@@ -541,37 +550,37 @@ extension OverlayWindowController: OverlayViewDelegate {
         guard var image = captureRegion() else { return }
         image = applyBeautifyIfNeeded(image) ?? image
 
+        let format = ImageEncoder.format
         let savePanel = NSSavePanel()
-        savePanel.allowedContentTypes = [ImageEncoder.utType]
+        savePanel.allowedContentTypes = [format.utType]
         savePanel.nameFieldStringValue = FilenameTemplateEngine.makeFilename(
             kind: .screenshot,
-            fileExtension: ImageEncoder.fileExtension
+            fileExtension: format.fileExtension
         )
 
         savePanel.directoryURL = SaveDirectoryAccess.directoryHint()
         let pinOrigin = selectionPinOrigin()
         FilePanelPresenter.begin(savePanel, ownerWindow: overlayWindow) { [weak self] response in
-            guard let self = self else { return }
+            guard let self, !self.isDismissed else { return }
             if response == .OK, let url = savePanel.url {
-                let result = ImageSaveService.save(image, to: url)
-                switch result {
-                case .success(let fileURL):
-                    if PostCaptureActionPreferences.copyPathOnSave {
-                        PasteboardWriter.writeString(fileURL.path)
+                guard let unlock = self.lockCaptureInputForSaving() else { return }
+                let clipboardIntent = PostCaptureActionPreferences.copyPathOnSave ? PasteboardWriter.beginWrite() : nil
+                ImageSaveService.saveAsync(image, to: url, format: format) { [weak self] result in
+                    unlock()
+                    guard let self, !self.isDismissed else { return }
+                    switch result {
+                    case .success(let fileURL):
+                        if let clipboardIntent {
+                            PasteboardWriter.writeString(fileURL.path, ifCurrent: clipboardIntent)
+                        }
+                        (NSApp.delegate as? AppDelegate)?.showSaveResultToast(.success(fileURL))
+                        self.overlayDelegate?.overlayDidConfirm(
+                            self, capturedImage: image, annotationData: nil, context: .manualSave,
+                            windowTitle: self.capturedWindowTitle, pinOrigin: pinOrigin
+                        )
+                    case .failure(let error):
+                        self.overlayView?.showOverlayError(error.localizedDescription)
                     }
-                    (NSApp.delegate as? AppDelegate)?.showSaveResultToast(.success(fileURL))
-                    SaveDirectoryAccess.save(url: fileURL.deletingLastPathComponent())
-                    self.overlayDelegate?.overlayDidConfirm(
-                        self,
-                        capturedImage: nil,
-                        annotationData: nil,
-                        context: .manualSave,
-                        windowTitle: self.capturedWindowTitle,
-                        pinOrigin: pinOrigin
-                    )
-                case .failure(let error):
-                    let message = error.localizedDescription.isEmpty ? L("Save failed") : error.localizedDescription
-                    self.overlayView?.showOverlayError(message)
                 }
             } else {
                 self.overlayWindow?.makeKeyAndOrderFront(nil)
@@ -579,6 +588,17 @@ extension OverlayWindowController: OverlayViewDelegate {
                     self.overlayWindow?.makeFirstResponder(view)
                 }
             }
+        }
+    }
+
+    private func lockCaptureInputForSaving() -> (() -> Void)? {
+        guard !isDismissed, let overlayWindow, !overlayWindow.isSavingCapture else { return nil }
+        let windows = NSApp.windows.compactMap { $0 as? OverlayWindow }.filter(\.isVisible)
+        guard windows.contains(where: { $0 === overlayWindow }) else { return nil }
+        for window in windows { window.isSavingCapture = true }
+        overlayView?.showOverlayHint(L("Saving screenshot…"))
+        return {
+            for window in windows { window.isSavingCapture = false }
         }
     }
 

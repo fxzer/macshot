@@ -112,8 +112,7 @@ class UploadToastController {
         statusLabel?.stringValue = status
     }
 
-    func showSuccess(link: String, deleteURL: String) {
-        _ = deleteURL
+    func showSuccess(link: String, copied: Bool) {
         ensureToastWindow()
         currentOpenURL = URL(string: link)
         guard let window = window, let contentView = window.contentView else { return }
@@ -124,22 +123,27 @@ class UploadToastController {
         resizeToast(window: window, contentView: contentView, height: toastHeight)
         layoutTwoLineToast(
             in: contentView,
-            title: L("URL copied to the clipboard"),
+            title: copied ? L("URL copied to the clipboard") : L("Upload complete"),
             detail: link,
             detailWidth: toastWidth - 140
         )
 
         let centerY = toastHeight / 2
         let btn = NSButton(frame: NSRect(x: toastWidth - 76, y: centerY - 14, width: 62, height: 28))
-        btn.title = L("Open")
+        btn.title = copied ? L("Open") : L("Copy")
         btn.bezelStyle = .rounded
         btn.font = NSFont.systemFont(ofSize: 12, weight: .medium)
         btn.target = self
-        btn.action = #selector(openTarget)
+        btn.action = copied ? #selector(openTarget) : #selector(copyUploadLink)
         contentView.addSubview(btn)
         self.openButton = btn
 
         scheduleDismiss(seconds: 8)
+    }
+
+    @objc private func copyUploadLink() {
+        guard let link = currentOpenURL?.absoluteString, PasteboardWriter.writeString(link) else { return }
+        showSuccess(link: link, copied: true)
     }
 
     func showSaveSuccess(fileURL: URL) {

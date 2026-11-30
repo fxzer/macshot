@@ -48,235 +48,91 @@ enum AutoRedactor {
         pattern: #"^\d{4}[-/]\d{2}$|^\d{2}[-/]\d{2,4}$"#
     )
 
-    // MARK: - Public API
+    // MARK: - 识别
 
-    /// Redact PII patterns in the selected region. Runs OCR on background thread, calls completion with annotations.
-    static func redactPII(
+    enum Target {
+        case sensitiveText, allText, faces, people
+    }
+
+    static func redact(
+        _ target: Target,
         screenshot: NSImage,
         selectionRect: NSRect,
         captureDrawRect: NSRect,
-        redactTool: AnnotationTool,
+        tool: AnnotationTool,
         color: NSColor,
         sourceImage: NSImage?,
-        sourceImageBounds: NSRect,
-        completion: @escaping ([Annotation]) -> Void
-    ) {
-        let cgImage = VisionOCR.cropSelectionToCGImage(
-            screenshot: screenshot,
-            selectionRect: selectionRect,
-            captureDrawRect: captureDrawRect
-        )
-        guard let cgImage = cgImage else { DispatchQueue.main.async { completion([]) }; return }
-
-        let censorMode = CensorMode(rawValue: UserDefaults.standard.integer(forKey: "censorMode")) ?? .pixelate
-        let request = VisionOCR.makeTextRecognitionRequest { request, _ in
-            guard let observations = request.results as? [VNRecognizedTextObservation] else {
-                DispatchQueue.main.async { completion([]) }
-                return
-            }
-            let annotations = buildPIIRedactions(
-                observations: observations, selectionRect: selectionRect,
-                redactTool: redactTool, color: color,
-                sourceImage: sourceImage, sourceImageBounds: sourceImageBounds
-            )
-            // Apply censor settings on main thread to avoid concurrent mutation of Annotation objects
-            DispatchQueue.main.async {
-                for ann in annotations { ann.censorMode = censorMode; ann.bakePixelate() }
-                completion(annotations)
-            }
+        completion: @escaping (Result<[Annotation], Error>) -> Void
+    ) -> (() -> Void)? {
+        let detectedRect = selectionRect.intersection(captureDrawRect)
+        guard let image = VisionOCR.cropSelectionToCGImage(
+            screenshot: screenshot, selectionRect: detectedRect, captureDrawRect: captureDrawRect
+        ) else {
+            completion(.failure(CocoaError(.coderInvalidValue)))
+            return nil
         }
 
-        DispatchQueue.global(qos: .userInitiated).async {
-            try? VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
+        let request: VNRequest
+        switch target {
+        case .sensitiveText, .allText:
+            request = VisionOCR.makeTextRecognitionRequest { _, _ in }
+        case .faces:
+            request = VNDetectFaceRectanglesRequest()
+        case .people:
+            request = VNDetectHumanRectanglesRequest()
+        }
+        let mode = CensorMode(rawValue: UserDefaults.standard.integer(forKey: "censorMode")) ?? .pixelate
+        return VisionOCR.perform(request, on: image) { result in
+            completion(result.map { observations in
+                let annotations: [Annotation]
+                if target == .sensitiveText {
+                    annotations = buildPIIRedactions(
+                        observations: observations.compactMap { $0 as? VNRecognizedTextObservation },
+                        selectionRect: detectedRect, redactTool: tool, color: color,
+                        sourceImage: sourceImage, sourceImageBounds: captureDrawRect
+                    )
+                } else {
+                    let groupID = UUID()
+                    let padding: CGFloat = target == .allText ? 2 : 4
+                    annotations = observations.compactMap { observation in
+                        guard let observation = observation as? VNDetectedObjectObservation else { return nil }
+                        let box = observation.boundingBox
+                        let rect = NSRect(
+                            x: detectedRect.minX + box.minX * detectedRect.width,
+                            y: detectedRect.minY + box.minY * detectedRect.height,
+                            width: box.width * detectedRect.width, height: box.height * detectedRect.height
+                        ).insetBy(dx: -padding, dy: -padding)
+                        return makeRedactionAnnotation(
+                            rect: rect, tool: tool, color: color, groupID: groupID,
+                            sourceImage: sourceImage, sourceImageBounds: captureDrawRect
+                        )
+                    }
+                }
+                for annotation in annotations {
+                    annotation.censorMode = mode
+                    annotation.censorDrawScope = target == .faces || target == .people ? .all : .textOnly
+                    annotation.bakePixelate()
+                }
+                return annotations
+            })
         }
     }
 
-    /// Redact ALL text in the selected region (not just PII). Runs OCR, calls completion with annotations.
-    static func redactAllText(
-        screenshot: NSImage,
-        selectionRect: NSRect,
-        captureDrawRect: NSRect,
-        redactTool: AnnotationTool,
-        color: NSColor,
-        sourceImage: NSImage?,
-        sourceImageBounds: NSRect,
-        completion: @escaping ([Annotation]) -> Void
-    ) {
-        let cgImage = VisionOCR.cropSelectionToCGImage(
-            screenshot: screenshot,
-            selectionRect: selectionRect,
-            captureDrawRect: captureDrawRect
+    private static func makeRedactionAnnotation(
+        rect: NSRect, tool: AnnotationTool, color: NSColor, groupID: UUID,
+        sourceImage: NSImage?, sourceImageBounds: NSRect
+    ) -> Annotation {
+        let annotation = Annotation(
+            tool: tool, startPoint: rect.origin, endPoint: NSPoint(x: rect.maxX, y: rect.maxY),
+            color: color.withAlphaComponent(1), strokeWidth: 0
         )
-        guard let cgImage = cgImage else { DispatchQueue.main.async { completion([]) }; return }
-
-        let censorMode = CensorMode(rawValue: UserDefaults.standard.integer(forKey: "censorMode")) ?? .pixelate
-        let request = VisionOCR.makeTextRecognitionRequest { request, _ in
-            guard let observations = request.results as? [VNRecognizedTextObservation] else {
-                DispatchQueue.main.async { completion([]) }
-                return
-            }
-            let groupID = UUID()
-            let padding: CGFloat = 2
-            var annotations: [Annotation] = []
-
-            for observation in observations {
-                let box = observation.boundingBox
-                let viewX = selectionRect.origin.x + box.origin.x * selectionRect.width - padding
-                let viewY = selectionRect.origin.y + box.origin.y * selectionRect.height - padding
-                let viewW = box.width * selectionRect.width + padding * 2
-                let viewH = box.height * selectionRect.height + padding * 2
-                let ann = Annotation(tool: redactTool,
-                    startPoint: NSPoint(x: viewX, y: viewY),
-                    endPoint: NSPoint(x: viewX + viewW, y: viewY + viewH),
-                    color: color, strokeWidth: 0)
-                ann.groupID = groupID
-                if redactTool == .rectangle { ann.rectFillStyle = .fill }
-                else if redactTool == .blur || redactTool == .pixelate {
-                    ann.sourceImage = sourceImage
-                    ann.sourceImageBounds = sourceImageBounds
-                }
-                annotations.append(ann)
-            }
-            // Apply censor settings on main thread to avoid concurrent mutation
-            DispatchQueue.main.async {
-                for ann in annotations {
-                    ann.censorMode = censorMode
-                    ann.censorDrawScope = .textOnly
-                    ann.bakePixelate()
-                }
-                completion(annotations)
-            }
+        annotation.groupID = groupID
+        if tool == .rectangle { annotation.rectFillStyle = .fill }
+        if tool == .pixelate || tool == .blur {
+            annotation.sourceImage = sourceImage
+            annotation.sourceImageBounds = sourceImageBounds
         }
-
-        DispatchQueue.global(qos: .userInitiated).async {
-            try? VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
-        }
-    }
-
-    // MARK: - Face redaction
-
-    /// Detect faces in the selected region and create blur/pixelate/filled-rect annotations over each face.
-    static func redactFaces(
-        screenshot: NSImage,
-        selectionRect: NSRect,
-        captureDrawRect: NSRect,
-        redactTool: AnnotationTool,
-        color: NSColor,
-        sourceImage: NSImage?,
-        sourceImageBounds: NSRect,
-        completion: @escaping ([Annotation]) -> Void
-    ) {
-        let cgImage = VisionOCR.cropSelectionToCGImage(
-            screenshot: screenshot,
-            selectionRect: selectionRect,
-            captureDrawRect: captureDrawRect
-        )
-        guard let cgImage = cgImage else { DispatchQueue.main.async { completion([]) }; return }
-
-        let censorMode = CensorMode(rawValue: UserDefaults.standard.integer(forKey: "censorMode")) ?? .pixelate
-        let request = VNDetectFaceRectanglesRequest { request, _ in
-            guard let observations = request.results as? [VNFaceObservation] else {
-                DispatchQueue.main.async { completion([]) }
-                return
-            }
-            let groupID = UUID()
-            let padding: CGFloat = 4
-            var annotations: [Annotation] = []
-
-            for observation in observations {
-                let box = observation.boundingBox
-                let viewX = selectionRect.origin.x + box.origin.x * selectionRect.width - padding
-                let viewY = selectionRect.origin.y + box.origin.y * selectionRect.height - padding
-                let viewW = box.width * selectionRect.width + padding * 2
-                let viewH = box.height * selectionRect.height + padding * 2
-                let ann = Annotation(tool: redactTool,
-                    startPoint: NSPoint(x: viewX, y: viewY),
-                    endPoint: NSPoint(x: viewX + viewW, y: viewY + viewH),
-                    color: color, strokeWidth: 0)
-                ann.groupID = groupID
-                if redactTool == .rectangle { ann.rectFillStyle = .fill }
-                else if redactTool == .blur || redactTool == .pixelate {
-                    ann.sourceImage = sourceImage
-                    ann.sourceImageBounds = sourceImageBounds
-                }
-                annotations.append(ann)
-            }
-            // Apply censor settings on main thread to avoid concurrent mutation
-            DispatchQueue.main.async {
-                for ann in annotations {
-                    ann.censorMode = censorMode
-                    ann.censorDrawScope = .all
-                    ann.bakePixelate()
-                }
-                completion(annotations)
-            }
-        }
-
-        DispatchQueue.global(qos: .userInitiated).async {
-            try? VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
-        }
-    }
-
-    /// Detect human bodies in the selected region and create blur/pixelate/filled-rect annotations over each person.
-    static func redactPeople(
-        screenshot: NSImage,
-        selectionRect: NSRect,
-        captureDrawRect: NSRect,
-        redactTool: AnnotationTool,
-        color: NSColor,
-        sourceImage: NSImage?,
-        sourceImageBounds: NSRect,
-        completion: @escaping ([Annotation]) -> Void
-    ) {
-        let cgImage = VisionOCR.cropSelectionToCGImage(
-            screenshot: screenshot,
-            selectionRect: selectionRect,
-            captureDrawRect: captureDrawRect
-        )
-        guard let cgImage = cgImage else { DispatchQueue.main.async { completion([]) }; return }
-
-        let censorMode = CensorMode(rawValue: UserDefaults.standard.integer(forKey: "censorMode")) ?? .pixelate
-        let request = VNDetectHumanRectanglesRequest { request, _ in
-            guard let observations = request.results as? [VNHumanObservation] else {
-                DispatchQueue.main.async { completion([]) }
-                return
-            }
-            let groupID = UUID()
-            let padding: CGFloat = 4
-            var annotations: [Annotation] = []
-
-            for observation in observations {
-                let box = observation.boundingBox
-                let viewX = selectionRect.origin.x + box.origin.x * selectionRect.width - padding
-                let viewY = selectionRect.origin.y + box.origin.y * selectionRect.height - padding
-                let viewW = box.width * selectionRect.width + padding * 2
-                let viewH = box.height * selectionRect.height + padding * 2
-                let ann = Annotation(tool: redactTool,
-                    startPoint: NSPoint(x: viewX, y: viewY),
-                    endPoint: NSPoint(x: viewX + viewW, y: viewY + viewH),
-                    color: color, strokeWidth: 0)
-                ann.groupID = groupID
-                if redactTool == .rectangle { ann.rectFillStyle = .fill }
-                else if redactTool == .blur || redactTool == .pixelate {
-                    ann.sourceImage = sourceImage
-                    ann.sourceImageBounds = sourceImageBounds
-                }
-                annotations.append(ann)
-            }
-            // Apply censor settings on main thread to avoid concurrent mutation
-            DispatchQueue.main.async {
-                for ann in annotations {
-                    ann.censorMode = censorMode
-                    ann.censorDrawScope = .all
-                    ann.bakePixelate()
-                }
-                completion(annotations)
-            }
-        }
-
-        DispatchQueue.global(qos: .userInitiated).async {
-            try? VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
-        }
+        return annotation
     }
 
     // MARK: - Helpers
@@ -299,16 +155,11 @@ enum AutoRedactor {
             let viewY = selectionRect.origin.y + box.origin.y * selectionRect.height - padding
             let viewW = box.width * selectionRect.width + padding * 2
             let viewH = box.height * selectionRect.height + padding * 2
-            let ann = Annotation(tool: redactTool,
-                startPoint: NSPoint(x: viewX, y: viewY),
-                endPoint: NSPoint(x: viewX + viewW, y: viewY + viewH),
-                color: color, strokeWidth: 0)
-            ann.groupID = groupID
-            if redactTool == .rectangle { ann.rectFillStyle = .fill }
-            else if redactTool == .blur || redactTool == .pixelate {
-                ann.sourceImage = sourceImage
-                ann.sourceImageBounds = sourceImageBounds
-            }
+            let ann = makeRedactionAnnotation(
+                rect: NSRect(x: viewX, y: viewY, width: viewW, height: viewH),
+                tool: redactTool, color: color, groupID: groupID,
+                sourceImage: sourceImage, sourceImageBounds: sourceImageBounds
+            )
             annotations.append(ann)
         }
 

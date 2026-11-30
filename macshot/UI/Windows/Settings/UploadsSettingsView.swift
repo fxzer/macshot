@@ -20,6 +20,7 @@ struct UploadsSettingsView: View {
     // Google Drive state
     @State private var gdriveEmail: String = ""
     @State private var gdriveSignedIn: Bool = false
+    @State private var gdriveNeedsAuthorization = false
     @State private var gdriveErrorMessage: String = ""
 
     // S3 test state
@@ -98,7 +99,7 @@ struct UploadsSettingsView: View {
             Form {
                 // MARK: - Upload Service
                 Section {
-                    Toggle(L("Confirm before uploading"), isOn: $uploadConfirmEnabled)
+                    Toggle(L("Confirm manual uploads"), isOn: $uploadConfirmEnabled)
                     Picker(L("Upload provider"), selection: $uploadProvider) {
                         Text("ImgBB").tag("imgbb")
                         Text("Google Drive").tag("gdrive")
@@ -138,7 +139,7 @@ struct UploadsSettingsView: View {
                             Text(gdriveSignedIn ? (gdriveEmail.isEmpty ? L("Signed in") : gdriveEmail) : L("Not signed in"))
                                 .foregroundColor(gdriveSignedIn ? .primary : .secondary)
                         }
-                        Button(gdriveSignedIn ? L("Sign Out") : L("Sign In with Google")) {
+                        Button(gdriveSignedIn ? L("Sign Out") : (gdriveNeedsAuthorization ? L("Reauthorize Google Drive") : L("Sign In with Google"))) {
                             gdriveSignInAction()
                         }
                         if !gdriveErrorMessage.isEmpty {
@@ -150,7 +151,7 @@ struct UploadsSettingsView: View {
                     } header: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(L("Google Drive Configuration"))
-                            Text(L("Files are uploaded to a \"macshot\" folder in your Google Drive. Everything stays private. (Images ✓, Videos ✓)"))
+                            Text(L("Files are uploaded to a \"macshot\" folder in your Google Drive. Everything stays private."))
                                 .font(.subheadline)
                                 .foregroundColor(.secondary)
                         }
@@ -179,7 +180,7 @@ struct UploadsSettingsView: View {
                     } header: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(L("S3 Compatible Storage"))
-                            Text(L("Compatible with AWS S3, Cloudflare R2, MinIO, Alibaba Cloud OSS, Tencent Cloud COS, and other S3-compatible storage services. (Images ✓, Videos ✓)"))
+                            Text(L("Compatible with AWS S3, Cloudflare R2, MinIO, Alibaba Cloud OSS, Tencent Cloud COS, and other S3-compatible storage services."))
                                 .font(.subheadline)
                                 .foregroundColor(.secondary)
                         }
@@ -221,6 +222,9 @@ struct UploadsSettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .onReceive(NotificationCenter.default.publisher(for: GoogleDriveUploader.authorizationDidChange)) { _ in
+            refreshGDriveStatus()
+        }
         .onAppear {
             normalizePickerSelections()
             refreshGDriveStatus()
@@ -231,6 +235,7 @@ struct UploadsSettingsView: View {
 
     private func refreshGDriveStatus() {
         gdriveSignedIn = GoogleDriveUploader.shared.isSignedIn
+        gdriveNeedsAuthorization = GoogleDriveUploader.shared.requiresReauthorization
         gdriveEmail = GoogleDriveUploader.shared.userEmail ?? ""
     }
 

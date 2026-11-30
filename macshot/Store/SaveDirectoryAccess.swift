@@ -32,42 +32,14 @@ enum SaveDirectoryAccess {
         }
     }
 
-    /// Save both the path (for display) and the security-scoped bookmark (for sandbox access).
-    static func save(url: URL) {
+    /// 保存成功后才一起更新目录显示路径和沙盒访问凭据。
+    static func save(url: URL) throws {
+        let bookmark = try url.bookmarkData(
+            options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil
+        )
+        UserDefaults.standard.set(bookmark, forKey: bookmarkKey)
         UserDefaults.standard.set(url.path, forKey: pathKey)
-        if let bookmark = try? url.bookmarkData(options: .withSecurityScope,
-                                                  includingResourceValuesForKeys: nil,
-                                                  relativeTo: nil) {
-            UserDefaults.standard.set(bookmark, forKey: bookmarkKey)
-        }
         NotificationCenter.default.post(name: .saveDirectoryDidChange, object: nil)
-    }
-
-    /// Resolve the save directory URL and start sandbox-scoped access.
-    /// Caller **must** call `stopAccessing(url:)` when done writing.
-    static func resolve() -> URL {
-        if let bookmarkData = UserDefaults.standard.data(forKey: bookmarkKey) {
-            var isStale = false
-            if let url = try? URL(resolvingBookmarkData: bookmarkData,
-                                   options: .withSecurityScope,
-                                   relativeTo: nil,
-                                   bookmarkDataIsStale: &isStale) {
-                if isStale {
-                    if let fresh = try? url.bookmarkData(options: .withSecurityScope,
-                                                          includingResourceValuesForKeys: nil,
-                                                          relativeTo: nil) {
-                        UserDefaults.standard.set(fresh, forKey: bookmarkKey)
-                    }
-                }
-                _ = url.startAccessingSecurityScopedResource()
-                return url
-            }
-        }
-        if let path = UserDefaults.standard.string(forKey: pathKey) {
-            return URL(fileURLWithPath: path)
-        }
-        return FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser
     }
 
     /// Resolve the preferred screenshot directory for writing.

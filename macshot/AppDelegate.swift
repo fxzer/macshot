@@ -87,10 +87,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             quit: { [weak self] in self?.quitApp() }
         )
     )
-    private lazy var captureFlowCoordinator = CaptureFlowCoordinator(
+    private(set) lazy var captureFlowCoordinator = CaptureFlowCoordinator(
         dependencies: .init(
             overlayDelegateProvider: { [weak self] in self },
-            isRecordingInProgress: { [weak self] in self?.isRecordingInProgress() ?? false },
             rememberPreviousApp: { [weak self] app in self?.focusCoordinator.rememberPreviousApp(app) },
             restoreFocusIfNeeded: { [weak self] in self?.returnFocusIfNeeded() },
             defaultInteractionScreen: { [weak self] in self?.defaultInteractionScreen() },
@@ -233,16 +232,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         outputCoordinator.showStatusError(message: message)
     }
 
-    private func isRecordingInProgress() -> Bool {
-        false
-    }
-
     /// Call when a macshot window closes. If no titled windows remain,
     /// switches to accessory activation policy and returns focus to
     /// the previous app (or the next regular app in line).
     func returnFocusIfNeeded() {
         focusCoordinator.returnFocusIfNeeded(
-            isRecordingInProgress: { [weak self] in self?.isRecordingInProgress() ?? false },
             visibleWindows: { NSApp.windows }
         )
     }
@@ -314,6 +308,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let requestID = latestCaptureOCRRequestID
         let showsWindow = output.showsResultWindow
         let copiesToClipboard = output.copiesToClipboard
+        let clipboardIntent = copiesToClipboard ? PasteboardWriter.beginWrite() : nil
         dismissOverlays(refocusPreviousApp: !showsWindow)
 
         let resultWindow: OCRResultController?
@@ -330,8 +325,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         VisionOCR.recognizeText(in: image) { [weak self, weak resultWindow] result in
             switch result {
             case .success(let text):
-                if copiesToClipboard, !text.isEmpty, self?.latestCaptureOCRRequestID == requestID {
-                    PasteboardWriter.writeString(text)
+                if let clipboardIntent, !text.isEmpty, self?.latestCaptureOCRRequestID == requestID {
+                    PasteboardWriter.writeString(text, ifCurrent: clipboardIntent)
                 }
                 resultWindow?.showRecognizedText(text)
             case .failure(let error):
@@ -357,8 +352,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func completeScrollCapture(with image: NSImage) {
-        ScreenshotHistory.shared.add(image: image)
-        let entryID = ScreenshotHistory.shared.entries.first?.id
+        let entryID = ScreenshotHistory.shared.add(image: image)
         performScreenshotPostActions(
             image: image,
             annotationData: nil,

@@ -7,22 +7,34 @@ extension OverlayView {
         isRegionSnapActive && !suppressBackdropUntilCapture
     }
 
-    /// 懒加载并缓存 1x 降采样位图，供区域识别后台线程只读查询。
-    func ensureRegionSnapBitmap() -> RegionSnapDetector.Bitmap? {
-        if let existing = captureSessionState.regionSnapBitmap,
-           existing.viewSize == bounds.size
-        {
-            return existing
-        }
-        guard let cgImage = displayCGImage
-            ?? originalCGImage
-            ?? colorSamplingCGImage
-            ?? screenshotImage?.cgImage(forProposedRect: nil, context: nil, hints: nil)
-        else { return nil }
+    private static let regionSnapPreparationQueue = DispatchQueue(
+        label: "com.fxzer.macshot.region-snap", qos: .userInitiated
+    )
 
-        let bitmap = RegionSnapDetector.makeBitmap(from: cgImage, viewSize: bounds.size)
-        captureSessionState.regionSnapBitmap = bitmap
-        return bitmap
+    var hasRegionSnapBitmap: Bool {
+        captureSessionState.regionSnapBitmap?.viewSize == bounds.size
+    }
+
+    func prepareRegionSnapBitmap(onDemand: Bool = false) {
+        guard !isEditorMode, onDemand || !hasPendingAutoAction,
+              captureSessionState.regionSnapPreparationID == nil,
+              captureSessionState.regionSnapBitmap?.viewSize != bounds.size,
+              let cgImage = displayCGImage ?? originalCGImage
+        else { return }
+
+        let id = UUID()
+        captureSessionState.regionSnapPreparationID = id
+        let size = bounds.size
+        Self.regionSnapPreparationQueue.async { [weak self] in
+            let bitmap = RegionSnapDetector.makeBitmap(from: cgImage, viewSize: size)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.captureSessionState.regionSnapPreparationID == id else { return }
+                self.captureSessionState.regionSnapPreparationID = nil
+                guard self.bounds.size == size, let bitmap else { return }
+                self.captureSessionState.regionSnapBitmap = bitmap
+                if self.canHoverRegionSnap { self.refreshRegionSnapHoverAtMouseLocation() }
+            }
+        }
     }
 
     /// 同步修饰键（Option）状态：按住立即切入区域识别，松开恢复常规窗口吸附。
@@ -63,10 +75,11 @@ extension OverlayView {
 
     /// 鼠标移动或按下辅助键时的异步区域识别（后台执行扫描线填充，避免阻塞主线程）。
     func queryRegionSnap(at viewPoint: NSPoint) {
-        guard canHoverRegionSnap,
-              let viewWindow = window,
-              let bitmap = ensureRegionSnapBitmap()
-        else { return }
+        guard canHoverRegionSnap, let viewWindow = window else { return }
+        guard let bitmap = captureSessionState.regionSnapBitmap, bitmap.viewSize == bounds.size else {
+            prepareRegionSnapBitmap(onDemand: true)
+            return
+        }
 
         let overlayWindowNumber = viewWindow.windowNumber
         let overlayWindowOrigin = viewWindow.frame.origin
@@ -110,9 +123,15 @@ extension OverlayView {
               !(remoteSelectionRect.width >= 1 && remoteSelectionRect.height >= 1),
               let viewWindow = window,
               let screenPoint = screenPointForWindowSnap(viewPoint),
-              let bitmap = ensureRegionSnapBitmap()
+              let bitmap = captureSessionState.regionSnapBitmap, bitmap.viewSize == bounds.size
         else { return nil }
 
+        let tracker = captureSessionState.regionSnapHover
+        if tracker.resolvedPoint == viewPoint {
+            let target = tracker.target
+            clearRegionSnapHover()
+            return target
+        }
         clearRegionSnapHover()
         let clipRect = WindowSnapDetector.target(
             atScreenPoint: screenPoint,
@@ -132,7 +151,9 @@ extension OverlayView {
 
     /// 释放区域识别缓存位图。
     func invalidateRegionSnapCache() {
+        captureSessionState.regionSnapPreparationID = nil
         captureSessionState.regionSnapBitmap = nil
+        clearRegionSnapHover()
     }
 
     /// 按下 Option 时立即识别当前鼠标所在区域的矩形。

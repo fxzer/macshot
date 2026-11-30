@@ -1,4 +1,5 @@
 import Cocoa
+import UniformTypeIdentifiers
 
 @MainActor
 final class ScreenshotOutputCoordinator: NSObject, PinWindowControllerDelegate, StatusToastHost {
@@ -111,36 +112,47 @@ final class ScreenshotOutputCoordinator: NSObject, PinWindowControllerDelegate, 
             exportImageProvider: exportImageProvider
         )
         controller.historyEntryID = historyEntryID
-        controller.onDismiss = { [weak self] in
-            let displayID = controller.anchorDisplayID
+        controller.onDismiss = { [weak self, weak controller] in
+            guard let controller else { return }
             self?.thumbnailControllers.removeAll { $0 === controller }
-            self?.reflowThumbnails(onDisplayID: displayID)
+            self?.reflowThumbnails(onDisplayID: controller.anchorDisplayID)
         }
-        // Memory optimization: closures now load from history instead of capturing the large image
-        // This allows the original image to be released while the thumbnail is visible
-        controller.onCopy = { [weak self] in
-            self?.copyImageFromHistory(entryID: historyEntryID, fallbackImage: nil)
-        }
-        controller.onSave = { [weak self] in
-            self?.saveImageFromHistory(entryID: historyEntryID, fallbackImage: nil)
-        }
-        controller.onPin = { [weak self] in
-            self?.pinImageFromHistory(entryID: historyEntryID, fallbackImage: nil)
-        }
-        let fallbackAnnotationData = (historyEntryID == nil) ? annotationData : nil
-        controller.onEdit = { [weak self] in
-            if let self = self, let historyEntryID {
-                self.openEditorFromHistory(entryID: historyEntryID, fallbackImage: nil)
-            } else if let data = fallbackAnnotationData {
-                DetachedEditorWindowController.open(
-                    image: data.rawImage,
-                    annotations: data.annotations,
-                    historyEntryID: historyEntryID
-                )
+        controller.onCopy = { [weak self, weak controller] in
+            guard let controller, let image = self?.thumbnailOutput(from: controller) else { return }
+            ImageEncoder.copyToClipboard(image) { [weak self, weak controller] changeCount in
+                if changeCount != nil { controller?.dismiss() }
+                else { self?.showStatusError(message: L("Could not copy the screenshot.")) }
             }
         }
-        controller.onUpload = { [weak self] in
-            self?.uploadImageFromHistory(entryID: historyEntryID, fallbackImage: nil)
+        controller.onSave = { [weak self, weak controller] in
+            guard let controller, let image = self?.thumbnailOutput(from: controller) else { return }
+            self?.saveImageToPreferredDirectory(image) { [weak controller] result in
+                if case .success = result { controller?.dismiss() }
+            }
+        }
+        controller.onPin = { [weak self, weak controller] in
+            guard let controller, let image = self?.thumbnailOutput(from: controller) else { return }
+            self?.showPin(image: image)
+            controller.dismiss()
+        }
+        let fallbackAnnotationData = (historyEntryID == nil) ? annotationData : nil
+        controller.onEdit = { [weak self, weak controller] in
+            guard let controller, let image = self?.thumbnailOutput(from: controller) else { return }
+            if let fallbackAnnotationData {
+                DetachedEditorWindowController.open(
+                    image: fallbackAnnotationData.rawImage, annotations: fallbackAnnotationData.annotations
+                )
+            } else {
+                self?.openEditorFromHistory(entryID: historyEntryID, fallbackImage: image)
+            }
+            controller.dismiss()
+        }
+        controller.onUpload = { [weak self, weak controller] in
+            guard let controller, let image = self?.thumbnailOutput(from: controller) else { return }
+            let provider = UploadProvider.current
+            guard provider.confirmManualUpload(from: nil) else { return }
+            self?.uploadImage(image, provider: provider)
+            controller.dismiss()
         }
         controller.onCloseAll = { [weak self] in
             let all = self?.thumbnailControllers ?? []
@@ -181,16 +193,21 @@ final class ScreenshotOutputCoordinator: NSObject, PinWindowControllerDelegate, 
             metadata: "historyEntryID=\(historyEntryID ?? "nil") context=\(context)"
         )
 
+        if context == .copyOnly {
+            ImageEncoder.copyToClipboard(image)
+            SoundManager.shared.playCapture()
+            return
+        }
         let isSavingToFile = (actions.saveToFile && context != .manualSave) || context == .manualSave
         let shouldCopyPathOnSave = PostCaptureActionPreferences.copyPathOnSave && isSavingToFile
 
-        if actions.copyToClipboard && !shouldCopyPathOnSave {
+        if actions.copyToClipboard && !shouldCopyPathOnSave && !actions.uploadAndCopyLink {
             ImageEncoder.copyToClipboard(image)
             memory.step("copyToClipboard")
         }
         if actions.saveToFile && context != .manualSave {
             let showInFinder = UserDefaults.standard.bool(forKey: "screenshotShowInFinder")
-            saveImageToDefaultDirectory(image, windowTitle: windowTitle, showInFinder: showInFinder)
+            saveImageToPreferredDirectory(image, showInFinder: showInFinder, copyPath: !actions.uploadAndCopyLink)
             memory.step("saveToFile", metadata: "showInFinder=\(showInFinder)")
         }
         if actions.uploadAndCopyLink {
@@ -235,13 +252,15 @@ final class ScreenshotOutputCoordinator: NSObject, PinWindowControllerDelegate, 
         kind: FilenameOutputKind = .screenshot,
         showInFinder: Bool = false,
         showFailureToast: Bool = true,
+        copyPath: Bool = true,
         completion: ((Result<URL, Error>) -> Void)? = nil
     ) {
+        let clipboardIntent = copyPath && PostCaptureActionPreferences.copyPathOnSave ? PasteboardWriter.beginWrite() : nil
         ImageSaveService.saveToDefaultDirectoryAsync(image, kind: kind) { [weak self] result in
             self?.showSaveResultToast(result, showFailureToast: showFailureToast)
             if case .success(let fileURL) = result {
-                if PostCaptureActionPreferences.copyPathOnSave {
-                    PasteboardWriter.writeString(fileURL.path)
+                if let clipboardIntent {
+                    PasteboardWriter.writeString(fileURL.path, ifCurrent: clipboardIntent)
                 }
                 if showInFinder {
                     _ = FinderRevealService.reveal(fileURL)
@@ -263,8 +282,8 @@ final class ScreenshotOutputCoordinator: NSObject, PinWindowControllerDelegate, 
         }
     }
 
-    func uploadImage(_ image: NSImage) {
-        showUploadProgress(image: image)
+    func uploadImage(_ image: NSImage, provider: UploadProvider? = nil) {
+        showUploadProgress(image: image, provider: provider ?? .current)
     }
 
     func showPin(image: NSImage, at origin: NSPoint? = nil) {
@@ -305,13 +324,7 @@ final class ScreenshotOutputCoordinator: NSObject, PinWindowControllerDelegate, 
             DispatchQueue.global(qos: .userInitiated).async {
                 var firstError: Error?
                 for image in images {
-                    let baseName = FilenameTemplateEngine.makeBaseName(kind: .screenshot, date: Date())
-                    let fileURL = FilenameTemplateEngine.uniqueDestinationURL(
-                        in: dirURL,
-                        baseName: baseName,
-                        fileExtension: ImageEncoder.fileExtension
-                    )
-                    switch ImageSaveService.save(image, to: fileURL) {
+                    switch ImageSaveService.save(image, in: dirURL) {
                     case .success:
                         break
                     case .failure(let error):
@@ -364,87 +377,67 @@ final class ScreenshotOutputCoordinator: NSObject, PinWindowControllerDelegate, 
         }
     }
 
-    private func saveImageToDefaultDirectory(_ image: NSImage, windowTitle: String?, showInFinder: Bool = false) {
-        _ = windowTitle
-        saveImageToPreferredDirectory(image, showInFinder: showInFinder)
-    }
-
-    private func showUploadProgress(image: NSImage) {
+    private func showUploadProgress(image: NSImage, provider: UploadProvider) {
         let toast = makeStatusToast()
-        toast.show(status: L("Uploading..."))
-
-        let provider = UploadProvider.current
-
         if let readinessError = provider.readinessErrorText {
             toast.showError(message: readinessError)
             return
         }
+        toast.show(status: L("Uploading..."))
+        let clipboardIntent = PasteboardWriter.beginWrite()
+        let format: ImageEncoder.Format = provider == .imgbb ? .png : ImageEncoder.format
+        let filename = provider == .s3
+            ? FilenameTemplateEngine.makeUploadFilename(fileExtension: format.fileExtension)
+            : FilenameTemplateEngine.makeFilename(kind: .screenshot, fileExtension: format.fileExtension)
+        let contentType = format.utType.preferredMIMEType ?? "application/octet-stream"
 
-        let providerKey = provider.rawValue
-
-        switch provider {
-        case .gdrive:
-            let progressHandler: (Double) -> Void = { fraction in
-                toast.updateProgress(fraction)
-            }
-            GoogleDriveUploader.shared.uploadImage(image, progress: progressHandler) { result in
-                switch result {
-                case .success(let link):
-                    PasteboardWriter.writeString(link)
-                    UploadHistoryStore.append(link: link, provider: providerKey, thumbnail: image)
-                    toast.showSuccess(link: link, deleteURL: "")
-                case .failure(let error):
-                    toast.showError(message: error.localizedDescription)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let data = ImageEncoder.encode(image, as: format)
+            DispatchQueue.main.async {
+                guard let data else {
+                    toast.showError(message: L("Failed to encode image"))
+                    return
                 }
-            }
-        case .s3:
-            let progressHandler: (Double) -> Void = { fraction in
-                toast.updateProgress(fraction)
-            }
-            S3Uploader.shared.uploadImage(image, progress: progressHandler) { result in
-                switch result {
-                case .success(let link):
-                    PasteboardWriter.writeString(link)
-                    UploadHistoryStore.append(link: link, provider: providerKey, thumbnail: image)
-                    toast.showSuccess(link: link, deleteURL: "")
-                case .failure(let error):
-                    toast.showError(message: error.localizedDescription)
+                let progress: (Double) -> Void = { toast.updateProgress($0) }
+                let complete: (Result<ImageUploadResult, Error>) -> Void = { result in
+                    switch result {
+                    case .success(let upload):
+                        let copied = PasteboardWriter.writeString(upload.link, ifCurrent: clipboardIntent)
+                        UploadHistoryStore.append(
+                            link: upload.link, deleteURL: upload.deleteURL, provider: provider.rawValue, thumbnail: image
+                        )
+                        toast.showSuccess(link: upload.link, copied: copied)
+                    case .failure(let error):
+                        toast.showError(message: error.localizedDescription)
+                    }
                 }
-            }
-        case .cfimgbed:
-            let progressHandler: (Double) -> Void = { fraction in
-                toast.updateProgress(fraction)
-            }
-            CloudflareImgBedUploader.shared.uploadImage(image, progress: progressHandler) { result in
-                switch result {
-                case .success(let link):
-                    PasteboardWriter.writeString(link)
-                    UploadHistoryStore.append(link: link, provider: providerKey, thumbnail: image)
-                    toast.showSuccess(link: link, deleteURL: "")
-                case .failure(let error):
-                    toast.showError(message: error.localizedDescription)
+                let completeLink: (Result<String, Error>) -> Void = { result in
+                    complete(result.map { ImageUploadResult(link: $0, deleteURL: "") })
                 }
-            }
-        case .imgbb:
-            let progressHandler: (Double) -> Void = { fraction in
-                toast.updateProgress(fraction)
-            }
-            ImageUploader.upload(image: image, progress: progressHandler) { result in
-                switch result {
-                case .success(let uploadResult):
-                    PasteboardWriter.writeString(uploadResult.link)
-                    UploadHistoryStore.append(
-                        link: uploadResult.link,
-                        deleteURL: uploadResult.deleteURL,
-                        provider: providerKey,
-                        thumbnail: image
+                switch provider {
+                case .gdrive:
+                    GoogleDriveUploader.shared.upload(
+                        data: data, filename: filename, mimeType: contentType, progress: progress, completion: completeLink
                     )
-                    toast.showSuccess(link: uploadResult.link, deleteURL: uploadResult.deleteURL)
-                case .failure(let error):
-                    toast.showError(message: error.localizedDescription)
+                case .s3:
+                    S3Uploader.shared.upload(
+                        data: data, filename: filename, contentType: contentType, progress: progress, completion: completeLink
+                    )
+                case .cfimgbed:
+                    CloudflareImgBedUploader.shared.upload(
+                        data: data, filename: filename, contentType: contentType, progress: progress, completion: completeLink
+                    )
+                case .imgbb:
+                    ImageUploader.upload(pngData: data, progress: progress, completion: complete)
                 }
             }
         }
+    }
+
+    private func thumbnailOutput(from controller: FloatingThumbnailController) -> NSImage? {
+        let image = controller.loadExportImage()
+        if image == nil { showStatusError(message: L("This screenshot is no longer available.")) }
+        return image
     }
 
     // MARK: - History Image Loading Helpers
@@ -468,42 +461,6 @@ final class ScreenshotOutputCoordinator: NSObject, PinWindowControllerDelegate, 
             return nil
         }
         return ScreenshotHistory.shared.loadImage(for: entry)
-    }
-
-    /// Copy image to clipboard from history entry, with fallback to provided image
-    private func copyImageFromHistory(entryID: String?, fallbackImage: NSImage?) {
-        if let image = loadImageFromHistory(entryID: entryID) {
-            ImageEncoder.copyToClipboard(image)
-        } else if let fallback = fallbackImage {
-            ImageEncoder.copyToClipboard(fallback)
-        }
-    }
-
-    /// Save image from history entry, with fallback to provided image
-    private func saveImageFromHistory(entryID: String?, fallbackImage: NSImage?) {
-        if let image = loadImageFromHistory(entryID: entryID) {
-            saveImageToPreferredDirectory(image)
-        } else if let fallback = fallbackImage {
-            saveImageToPreferredDirectory(fallback)
-        }
-    }
-
-    /// Pin image from history entry, with fallback to provided image
-    private func pinImageFromHistory(entryID: String?, fallbackImage: NSImage?) {
-        if let image = loadImageFromHistory(entryID: entryID) {
-            showPin(image: image)
-        } else if let fallback = fallbackImage {
-            showPin(image: fallback)
-        }
-    }
-
-    /// Upload image from history entry, with fallback to provided image
-    private func uploadImageFromHistory(entryID: String?, fallbackImage: NSImage?) {
-        if let image = loadImageFromHistory(entryID: entryID) {
-            uploadImage(image)
-        } else if let fallback = fallbackImage {
-            uploadImage(fallback)
-        }
     }
 
     /// Open editor from history entry, with fallback to provided image

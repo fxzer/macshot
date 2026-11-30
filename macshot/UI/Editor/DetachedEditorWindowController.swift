@@ -5,7 +5,10 @@ import CoreImage
 /// Editor window that intercepts Cmd+Q to close itself instead of quitting the app.
 /// Uses performClose so windowShouldClose is called (triggers unsaved changes warning).
 private class EditorWindow: NSWindow {
+    var isSavingCapture = false
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if isSavingCapture && CaptureSaveInput.blocks(event.type) { return true }
         if event.modifierFlags.contains(.command) && event.keyCode == 12 {  // Q
             performClose(nil)
             return true
@@ -14,6 +17,7 @@ private class EditorWindow: NSWindow {
     }
 
     override func sendEvent(_ event: NSEvent) {
+        if isSavingCapture && CaptureSaveInput.blocks(event.type) { return }
         if event.type == .mouseMoved {
             let loc = event.locationInWindow
             let contentH = contentView?.frame.height ?? frame.height
@@ -32,7 +36,7 @@ private class EditorWindow: NSWindow {
 @MainActor
 class DetachedEditorWindowController: NSObject, NSWindowDelegate {
 
-    private var window: NSWindow?
+    private var window: EditorWindow?
     private var overlayView: OverlayView?
     private var topBar: EditorTopBarView?
     private var backgroundRemovalToken: BackgroundRemovalProcessor.CancellationToken?
@@ -260,6 +264,7 @@ class DetachedEditorWindowController: NSObject, NSWindowDelegate {
     // MARK: - NSWindowDelegate
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard window?.isSavingCapture != true else { return false }
         guard let view = overlayView else { return true }
 
         // Determine if there are unsaved changes worth warning about
@@ -450,6 +455,10 @@ extension DetachedEditorWindowController: OverlayViewDelegate {
     func overlayViewRemoteSelectionDidFinish(_ rect: NSRect) {}
     func overlayViewDidCancel() { window?.performClose(nil) }
 
+    func overlayViewDidRequestCopy() {
+        overlayViewDidConfirm()
+    }
+
     func overlayViewDidConfirm() {
         guard let raw = overlayView?.captureSelectedRegion() else { return }
         let image = applyPostProcessing(raw)
@@ -463,19 +472,24 @@ extension DetachedEditorWindowController: OverlayViewDelegate {
         guard let view = overlayView,
               let raw = view.captureSelectedRegion() else { return }
         let image = applyPostProcessing(raw)
+        guard let window, !window.isSavingCapture else { return }
+        let format = ImageEncoder.format
         let savePanel = NSSavePanel()
-        savePanel.allowedContentTypes = [ImageEncoder.utType]
+        savePanel.allowedContentTypes = [format.utType]
         savePanel.nameFieldStringValue = FilenameTemplateEngine.makeFilename(
             kind: .screenshot,
-            fileExtension: ImageEncoder.fileExtension
+            fileExtension: format.fileExtension
         )
         savePanel.directoryURL = SaveDirectoryAccess.directoryHint()
-        savePanel.beginSheetModal(for: window!) { [weak self] response in
-            if response == .OK, let url = savePanel.url {
-                let result = ImageSaveService.save(image, to: url)
+        savePanel.beginSheetModal(for: window) { [weak self, weak window] response in
+            guard response == .OK, let url = savePanel.url, let window, !window.isSavingCapture else { return }
+            window.isSavingCapture = true
+            self?.overlayView?.showOverlayHint(L("Saving screenshot…"))
+            ImageSaveService.saveAsync(image, to: url, format: format) { [weak self, weak window] result in
+                window?.isSavingCapture = false
+                guard self?.window === window, window != nil else { return }
                 (NSApp.delegate as? AppDelegate)?.showSaveResultToast(result)
-                if case .success(let fileURL) = result {
-                    SaveDirectoryAccess.save(url: fileURL.deletingLastPathComponent())
+                if case .success = result {
                     self?.autoSaveToHistoryIfNeeded(compositedImage: image)
                     self?.window?.close()
                 }
@@ -839,7 +853,7 @@ private class AddCaptureOverlayHandler: NSObject, OverlayWindowControllerDelegat
         windowTitle: String?,
         pinOrigin: NSPoint?
     ) {
-        let image = capturedImage ?? overlayCrossScreenImage(controller)
+        let image = capturedImage ?? overlayCrossScreenImage(controller, includeAnnotations: false)
         dismissOverlays()
         if let image = image {
             onCapture?(image)
@@ -878,7 +892,7 @@ private class AddCaptureOverlayHandler: NSObject, OverlayWindowControllerDelegat
     func overlayDidRemoteResizeSelection(_ controller: OverlayWindowController, globalRect: NSRect) {}
     func overlayDidFinishRemoteResize(_ controller: OverlayWindowController, globalRect: NSRect) {}
 
-    func overlayCrossScreenImage(_ controller: OverlayWindowController) -> NSImage? {
+    func overlayCrossScreenImage(_ controller: OverlayWindowController, includeAnnotations: Bool) -> NSImage? {
         let others = overlayControllers.filter { $0 !== controller && $0.remoteSelectionRect.width >= 1 }
         guard !others.isEmpty else { return nil }
         // Use AppDelegate's stitch method via direct replication (avoid tight coupling)

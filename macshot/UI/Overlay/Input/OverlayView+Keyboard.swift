@@ -34,6 +34,7 @@ extension OverlayView {
 
     @discardableResult
     func handleEscapeKey() -> Bool {
+        if (window as? OverlayWindow)?.isSavingCapture == true { return true }
         if isScrollCapturing {
             overlayDelegate?.overlayViewDidRequestStopScrollCapture()
             return true
@@ -142,7 +143,7 @@ extension OverlayView {
                     if !selectedAnnotations.isEmpty {
                         copySelectedAnnotations()
                     } else {
-                        overlayDelegate?.overlayViewDidConfirm()
+                        overlayDelegate?.overlayViewDidRequestCopy()
                     }
                     return true
                 case 9:  // V

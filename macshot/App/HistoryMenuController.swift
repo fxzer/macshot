@@ -33,11 +33,11 @@ final class HistoryMenuController: NSObject, NSMenuDelegate {
 
         // Limit menu bar entries to recent 15 captures to avoid heavy main-thread disk I/O
         let displayEntries = entries.prefix(15)
-        for (index, entry) in displayEntries.enumerated() {
+        for entry in displayEntries {
             let title = "\(entry.pixelWidth) \u{00D7} \(entry.pixelHeight)  —  \(entry.timeAgoString)"
             let item = NSMenuItem(title: title, action: #selector(copyHistoryEntry(_:)), keyEquivalent: "")
             item.target = self
-            item.tag = index
+            item.representedObject = entry.id
             item.image = ScreenshotHistory.shared.loadThumbnail(for: entry)
             menu.addItem(item)
         }
@@ -62,7 +62,10 @@ final class HistoryMenuController: NSObject, NSMenuDelegate {
     }
 
     @objc private func copyHistoryEntry(_ sender: NSMenuItem) {
-        ScreenshotHistory.shared.copyEntry(at: sender.tag)
+        guard let id = sender.representedObject as? String else { return }
+        ScreenshotHistory.shared.copyEntry(id: id) { changeCount in
+            if changeCount == nil { NSSound.beep() }
+        }
     }
 
     @objc private func clearHistory(_ sender: NSMenuItem) {

@@ -6,6 +6,7 @@ enum UploadHistoryStore {
 
     private static let unifiedKey = "uploadHistory"
     private static let legacyImgbbKey = "imgbbUploads"
+    private static let thumbnailQueue = DispatchQueue(label: "com.fxzer.macshot.upload-thumbnails", qos: .utility)
 
     // 保存上传历史，包含缩略图
     static func append(link: String, deleteURL: String = "", provider: String, thumbnail: NSImage? = nil) {
@@ -16,7 +17,10 @@ enum UploadHistoryStore {
 
         // 保存缩略图到文件
         if let thumbnail = thumbnail {
-            saveThumbnail(id: id, image: thumbnail)
+            thumbnailQueue.async {
+                saveThumbnail(id: id, image: thumbnail)
+                DispatchQueue.main.async { shared.refresh() }
+            }
         }
 
         history.append([
@@ -35,7 +39,7 @@ enum UploadHistoryStore {
             let dropped = history.prefix(history.count - maxUploadHistory)
             for entry in dropped {
                 if let oldID = entry["id"] {
-                    removeThumbnail(id: oldID)
+                    thumbnailQueue.async { removeThumbnail(id: oldID) }
                 }
             }
             history.removeFirst(history.count - maxUploadHistory)

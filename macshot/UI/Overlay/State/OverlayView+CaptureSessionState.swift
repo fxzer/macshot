@@ -28,6 +28,7 @@ final class OverlayCaptureSessionState {
     var isRegionSnapKeyHeld = false
     let regionSnapHover = SnapHoverTracker<RegionSnapDetector.Target>()
     var regionSnapBitmap: RegionSnapDetector.Bitmap?
+    var regionSnapPreparationID: UUID?
     var selectionIsWindowSnap = false
     var snappedWindowID: CGWindowID?
     var snappedWindowImage: NSImage?

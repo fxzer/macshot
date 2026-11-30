@@ -3,6 +3,18 @@ import Cocoa
 // MARK: - Custom Window subclass
 
 class OverlayWindow: NSPanel {
+    var isSavingCapture = false
+
+    override func sendEvent(_ event: NSEvent) {
+        if isSavingCapture && CaptureSaveInput.blocks(event.type) { return }
+        super.sendEvent(event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if isSavingCapture && CaptureSaveInput.blocks(event.type) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
     override var autorecalculatesKeyViewLoop: Bool {
@@ -37,6 +49,19 @@ class OverlayWindow: NSPanel {
             .foregroundColor: NSColor.white,
         ]
         return textView
+    }
+}
+
+enum CaptureSaveInput {
+    static func blocks(_ type: NSEvent.EventType) -> Bool {
+        switch type {
+        case .keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp, .leftMouseDragged,
+             .rightMouseDown, .rightMouseUp, .rightMouseDragged, .otherMouseDown, .otherMouseUp, .otherMouseDragged,
+             .scrollWheel, .beginGesture, .endGesture, .gesture, .magnify, .swipe, .rotate, .pressure:
+            return true
+        default:
+            return false
+        }
     }
 }
 

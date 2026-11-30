@@ -1,4 +1,4 @@
-enum CaptureIntent {
+enum CaptureIntent: Equatable {
     case area
     case fullScreen
     case ocr

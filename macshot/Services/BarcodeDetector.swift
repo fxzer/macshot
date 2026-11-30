@@ -8,6 +8,7 @@ class BarcodeDetector {
     private(set) var payload: String?
     private(set) var actionRects: [NSRect] = []  // [0] = primary action, [1] = dismiss
     private var scanTask: DispatchWorkItem?
+    private var scanID: UUID?
 
     /// Scan the given region for barcodes. Calls completion on main thread when done.
     func scan(image: NSImage, selectionRect: NSRect, captureDrawRect: NSRect, completion: @escaping () -> Void) {
@@ -15,16 +16,12 @@ class BarcodeDetector {
 
         guard selectionRect.width > 20, selectionRect.height > 20 else { return }
 
+        guard let cgImage = VisionOCR.cropSelectionToCGImage(
+            screenshot: image, selectionRect: selectionRect, captureDrawRect: captureDrawRect
+        ) else { return }
+        let id = UUID()
+        scanID = id
         let task = DispatchWorkItem { [weak self] in
-            let regionImage = NSImage(size: selectionRect.size, flipped: false) { _ in
-                image.draw(in: NSRect(x: -selectionRect.origin.x, y: -selectionRect.origin.y,
-                                      width: captureDrawRect.width, height: captureDrawRect.height),
-                           from: .zero, operation: .copy, fraction: 1.0)
-                return true
-            }
-
-            guard let cgImage = regionImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
-
             let request = VNDetectBarcodesRequest()
             let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
             try? handler.perform([request])
@@ -33,7 +30,8 @@ class BarcodeDetector {
                 .first(where: { !$0.isEmpty })
 
             DispatchQueue.main.async { [weak self] in
-                self?.payload = result
+                guard let self, self.scanID == id else { return }
+                self.payload = result
                 completion()
             }
         }
@@ -44,6 +42,7 @@ class BarcodeDetector {
     func cancel() {
         scanTask?.cancel()
         scanTask = nil
+        scanID = nil
         payload = nil
         actionRects = []
     }

@@ -18,7 +18,7 @@ enum ImageUploader {
     }
 
     static func upload(
-        image: NSImage,
+        pngData: Data,
         progress: ((Double) -> Void)? = nil,
         completion: @escaping (Result<ImageUploadResult, Error>) -> Void
     ) {
@@ -30,14 +30,6 @@ enum ImageUploader {
 
         guard let key = apiKey else {
             finish(.failure(NSError(domain: "ImageUploader", code: 5, userInfo: [NSLocalizedDescriptionKey: L("ImgBB API key not configured. Please add your API key in Settings.")])))
-            return
-        }
-
-        // PNG-encode via the shared ImageEncoder path (CGImageDestination) —
-        // avoids the expensive NSImage→TIFF→NSBitmapImageRep→CGImage round-trip.
-        // imgbb accepts PNG/JPEG; we always send PNG to preserve transparency.
-        guard let pngData = ImageEncoder.encodePNG(image) else {
-            finish(.failure(NSError(domain: "ImageUploader", code: 1, userInfo: [NSLocalizedDescriptionKey: "Failed to encode image"])))
             return
         }
 

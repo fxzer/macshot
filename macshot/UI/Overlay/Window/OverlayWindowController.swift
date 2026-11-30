@@ -10,6 +10,7 @@ struct CaptureAnnotationData {
 
 enum CaptureCompletionContext {
     case standard
+    case copyOnly
     case manualSave
 }
 
@@ -36,7 +37,7 @@ protocol OverlayWindowControllerDelegate: AnyObject {
     func overlayDidChangeSelection(_ controller: OverlayWindowController, globalRect: NSRect)
     func overlayDidRemoteResizeSelection(_ controller: OverlayWindowController, globalRect: NSRect)
     func overlayDidFinishRemoteResize(_ controller: OverlayWindowController, globalRect: NSRect)
-    func overlayCrossScreenImage(_ controller: OverlayWindowController) -> NSImage?
+    func overlayCrossScreenImage(_ controller: OverlayWindowController, includeAnnotations: Bool) -> NSImage?
     func overlayDidChangeWindowSnapState(_ controller: OverlayWindowController)
     func overlayDidChangeAspectRatioLock(_ controller: OverlayWindowController)
     func overlayDidChangeMouseLocation(_ controller: OverlayWindowController)
@@ -262,6 +263,16 @@ class OverlayWindowController {
         overlayView?.applyFullScreenSelection()
     }
 
+    private(set) var allowsCrossScreenSelection = false
+
+    func configureCaptureIntent(_ intent: CaptureIntent) {
+        allowsCrossScreenSelection = intent == .area
+        overlayView?.autoCaptureAction = .none
+        if let output = intent.ocrOutput { setAutoOCRMode(output: output) }
+        if intent.startsInQuickSaveMode { setAutoQuickSaveMode() }
+        if intent.startsInScrollCaptureMode { setAutoScrollCaptureMode() }
+    }
+
     /// Set flag so overlay triggers OCR immediately after user makes a selection.
     func setAutoOCRMode(output: CaptureOCROutput) {
         ocrOutput = output
@@ -386,15 +397,33 @@ class OverlayWindowController {
     }
 
     func captureRegion() -> NSImage? {
+        guard !isDismissed, overlayWindow?.isSavingCapture != true,
+              overlayView?.canExportWhileRedacting() != false else { return nil }
         overlayView?.commitTextFieldIfNeeded()
-        return overlayDelegate?.overlayCrossScreenImage(self)
-            ?? overlayView?.captureSelectedRegion()
+        if crossesDisplays { return captureAcrossDisplays(includeAnnotations: true) }
+        return overlayView?.captureSelectedRegion()
+    }
+
+    var crossesDisplays: Bool {
+        guard allowsCrossScreenSelection else { return false }
+        let global = selectionRect.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY)
+        return NSScreen.screens.contains { $0 != screen && global.intersects($0.frame) }
+    }
+
+    func captureAcrossDisplays(includeAnnotations: Bool) -> NSImage? {
+        if let image = overlayDelegate?.overlayCrossScreenImage(self, includeAnnotations: includeAnnotations) {
+            return image
+        }
+        let global = selectionRect.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY)
+        overlayDelegate?.overlayDidChangeSelection(self, globalRect: global)
+        overlayView?.showOverlayHint(L("Preparing the adjacent screen. Try again in a moment."))
+        return nil
     }
 
     /// Snapshot annotations for editable history, using a pre-captured raw image.
     /// Returns nil if there are no movable annotations.
     func snapshotAnnotationData(rawImage: NSImage) -> CaptureAnnotationData? {
-        guard let view = overlayView else { return nil }
+        guard let view = overlayView, view.captureDrawRect.contains(view.selectionRect) else { return nil }
         let annotations = view.annotations.filter { $0.isMovable }
         guard !annotations.isEmpty else { return nil }
 
@@ -410,7 +439,7 @@ class OverlayWindowController {
     /// Composite annotations onto the snapped window image (preserving transparency).
     /// Rasterized at the window image's native pixel scale — a closure-based NSImage
     /// here would rasterize at 72dpi downstream and halve the resolution.
-    func compositeAnnotationsOnSnappedWindow(_ windowImage: NSImage, annotations: [Annotation], selectionRect: NSRect) -> NSImage {
+    func compositeAnnotationsOnSnappedWindow(_ windowImage: NSImage, annotations: [Annotation], selectionRect: NSRect) -> NSImage? {
         guard !annotations.isEmpty else { return windowImage }
         let sel = selectionRect
         let size = windowImage.size
@@ -436,11 +465,11 @@ class OverlayWindowController {
             // Translate so annotation coords (relative to selectionRect) map to image coords
             ctx.cgContext.translateBy(x: -sel.origin.x, y: -sel.origin.y)
             for annotation in annotations {
-                annotation.draw(in: ctx)
+                annotation.draw(in: ctx, forExport: true)
             }
             return true
         }
-        return result ?? windowImage
+        return result
     }
 
     func applyBeautifyIfNeeded(_ image: NSImage?) -> NSImage? {

@@ -43,12 +43,12 @@ extension OverlayView {
         if needsComposited {
             let censorExcluded = excluded.union(unbakedCensors.map { ObjectIdentifier($0) })
             let backgroundList = annotations.filter { !censorExcluded.contains(ObjectIdentifier($0)) }
-            sharedCompositedSource = backgroundList.isEmpty ? screenshot : (renderCompositedImage(annotations: backgroundList) ?? screenshot)
+            sharedCompositedSource = backgroundList.isEmpty ? screenshot : renderCompositedImage(annotations: backgroundList)
         }
 
         for ann in unbakedCensors {
             if ann.sourceImage == nil {
-                ann.sourceImage = (ann.censorMode == .solid) ? screenshot : (sharedCompositedSource ?? screenshot)
+                ann.sourceImage = ann.censorMode == .solid ? screenshot : sharedCompositedSource
                 ann.sourceImageBounds = drawBounds
             }
             ann.bakePixelate()
@@ -72,7 +72,7 @@ extension OverlayView {
             ? annotations
             : annotations.filter { !excluded.contains(ObjectIdentifier($0)) }
         if filtered.isEmpty { return screenshot }
-        guard let image = renderCompositedImage(annotations: filtered) else { return screenshot }
+        guard let image = renderCompositedImage(annotations: filtered) else { return nil }
         if excluded.isEmpty {
             cachedCompositedImage = image
         }
@@ -110,7 +110,7 @@ extension OverlayView {
             in: NSRect(origin: .zero, size: drawRect.size), from: .zero, operation: .copy,
             fraction: 1.0)
         cgCtx.translateBy(x: -drawRect.origin.x, y: -drawRect.origin.y)
-        drawAnnotationListLive(annotationsCopy, in: nsContext)
+        drawAnnotationListLive(annotationsCopy, in: nsContext, forExport: true)
         NSGraphicsContext.restoreGraphicsState()
 
         guard let cgImage = cgCtx.makeImage() else {
@@ -123,6 +123,7 @@ extension OverlayView {
     }
 
     func captureSelectedRegion() -> NSImage? {
+        guard canExportWhileRedacting() else { return nil }
         commitTextFieldIfNeeded()
         return renderSelectedRegion(includeAnnotations: true)
     }
@@ -200,7 +201,7 @@ extension OverlayView {
 
         if includeAnnotations {
             ensureCensorAndLoupeAnnotationsBaked()
-            drawAnnotationListLive(annotations, in: nsContext)
+            drawAnnotationListLive(annotations, in: nsContext, forExport: true)
         }
 
         NSGraphicsContext.restoreGraphicsState()

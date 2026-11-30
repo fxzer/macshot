@@ -6,6 +6,7 @@ protocol OverlayViewDelegate: AnyObject {
     func overlayViewSelectionDidChange(_ rect: NSRect)
     func overlayViewDidCancel()
     func overlayViewDidConfirm()
+    func overlayViewDidRequestCopy()
     func overlayViewDidRequestSave()
     func overlayViewDidRequestPin()
     func overlayViewDidRequestOCR()

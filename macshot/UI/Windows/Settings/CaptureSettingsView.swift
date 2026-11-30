@@ -15,6 +15,7 @@ struct CaptureSettingsView: View {
     @AppStorage("downscaleRetina") private var downscaleRetina = false
     @AppStorage("embedColorProfile") private var embedColorProfile = true
     @AppStorage("historySize") private var historySize = 10
+    @AppStorage("keepEditableRedactionHistory") private var keepEditableRedactionHistory = false
 
     // Color Sampler
     @AppStorage("colorSamplerFormat") private var colorSamplerFormat = 0
@@ -87,7 +88,8 @@ struct CaptureSettingsView: View {
                     Toggle("", isOn: $embedColorProfile).labelsHidden()
                 }
                 Picker(L("History size"), selection: $historySize) {
-                    Text(L("Unlimited")).tag(999)
+                    Text(L("Do not record")).tag(0)
+                    Text("500").tag(500)
                     Text("10").tag(10)
                     Text("25").tag(25)
                     Text("50").tag(50)
@@ -95,6 +97,15 @@ struct CaptureSettingsView: View {
                 }
                 .onChange(of: historySize) { _ in
                     ScreenshotHistory.shared.pruneToMax()
+                }
+                Text(L("Reducing the history limit removes older captures. Turning history off keeps existing captures."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                settingWithDescription(
+                    title: L("Keep editable originals for redacted captures"),
+                    description: L("Stores the unredacted image in local history so you can edit the redaction later.")
+                ) {
+                    Toggle("", isOn: $keepEditableRedactionHistory).labelsHidden()
                 }
             } header: {
                 Text(L("Image Output"))
@@ -162,7 +173,7 @@ struct CaptureSettingsView: View {
     private func normalizePickerSelections() {
         PostCaptureActionPreferences.migrateIfNeeded()
         imageFormat = normalized(imageFormat, allowed: ["png", "jpeg", "heic", "webp"], fallback: "png")
-        historySize = normalized(historySize, allowed: [999, 10, 25, 50, 100], fallback: 10)
+        historySize = historySize == 999 ? 500 : normalized(historySize, allowed: [0, 10, 25, 50, 100, 500], fallback: 10)
         scrollSpeed = normalized(scrollSpeed, allowed: [1, 2, 3, 4], fallback: 3)
         scrollMaxHeight = normalized(
             scrollMaxHeight,

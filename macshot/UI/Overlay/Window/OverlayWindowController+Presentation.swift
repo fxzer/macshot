@@ -32,6 +32,7 @@ extension OverlayWindowController {
     }
 
     func firstFrameDidDraw() {
+        overlayView?.prepareRegionSnapBitmap()
         onFirstFrameShown?()
         onFirstFrameShown = nil
 

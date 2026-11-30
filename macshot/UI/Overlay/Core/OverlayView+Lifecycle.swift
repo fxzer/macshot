@@ -193,6 +193,7 @@ extension OverlayView {
         barcodeDetector.cancel()
         clearWindowSnapHover()
         clearRegionSnapHover()
+        cancelPendingRedaction()
         invalidateRegionSnapCache()
         isRegionSnapKeyHeld = false
         hideColorSamplerMagnifier()

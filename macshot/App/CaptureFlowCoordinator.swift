@@ -5,7 +5,6 @@ final class CaptureFlowCoordinator {
 
     struct Dependencies {
         let overlayDelegateProvider: () -> OverlayWindowControllerDelegate?
-        let isRecordingInProgress: () -> Bool
         let rememberPreviousApp: (NSRunningApplication?) -> Void
         let restoreFocusIfNeeded: () -> Void
         let defaultInteractionScreen: () -> NSScreen?
@@ -23,6 +22,7 @@ final class CaptureFlowCoordinator {
     private var isCapturing = false
     private var activeCaptureIntent: CaptureIntent?
     private var overlayScreenSwitchInFlight = false
+    private var adjacentCaptures: Set<CGDirectDisplayID> = []
     private var captureRequestID = 0
     private let captureWatchdog = CaptureRequestWatchdog()
     private var overlayMouseScreenTimer: Timer?
@@ -60,7 +60,7 @@ final class CaptureFlowCoordinator {
     }
 
     func beginAreaCapture(tracking menu: NSMenu, on menuScreen: NSScreen?, triggerOrigin: String) {
-        guard !isCapturing, !dependencies.isRecordingInProgress() else { return }
+        guard !isCapturing else { return }
         CaptureDiagnostics.log("[macshot-perf][hotkey] received area shortcut during menu tracking")
         let screen = menuScreen ?? currentCaptureTargetScreen()
         let finish: @MainActor @Sendable (CGImage?) -> Void = { [weak self, weak menu] image in
@@ -101,6 +101,7 @@ final class CaptureFlowCoordinator {
         stopOverlayMouseScreenTracking()
         removeOverlayEscMonitor()
         overlayScreenSwitchInFlight = false
+        adjacentCaptures.removeAll()
         // Memory optimization: use autoreleasepool to ensure overlay resources
         // (screenshot images, capture assets) are released promptly
         autoreleasepool {
@@ -132,12 +133,21 @@ final class CaptureFlowCoordinator {
 
     private func startCapture(intent: CaptureIntent, triggerOrigin: String, preparedCapture: ScreenCapture?) {
         guard !isCapturing else {
-            // 已有画面时恢复遮罩的前置与焦点；捕获仍在等待时合并重复按键。
-            CaptureDiagnostics.log("[macshot-perf][capture] repeated trigger overlays=\(overlayControllersStorage.count)")
+            if overlayControllersStorage.contains(where: { $0.overlayWindow?.isSavingCapture == true }) { return }
+            if activeCaptureIntent != intent,
+               let controller = controllerHandlingEscape(for: nil),
+               let view = controller.overlayView {
+                if view.state == .idle && !view.isScrollCapturing {
+                    activeCaptureIntent = intent
+                    for overlay in overlayControllersStorage { overlay.configureCaptureIntent(intent) }
+                    applyInitialOverlayStateIfNeeded(to: controller, captureScreen: controller.screen, captureIntent: intent)
+                } else {
+                    view.showOverlayHint(L("Finish or cancel the current selection to switch capture modes."))
+                }
+            }
             makePrimaryOverlayKey()
             return
         }
-        guard !dependencies.isRecordingInProgress() else { return }
         isCapturing = true
         activeCaptureIntent = intent
         var perf = PerfMonitor(label: "capture")
@@ -158,16 +168,6 @@ final class CaptureFlowCoordinator {
             memory.step("prewarm skipped", metadata: "delay=0")
         }
         ScreenCaptureManager.setCaptureInProgress(true)
-
-        let rememberTool = UserDefaults.standard.object(forKey: "rememberLastTool") as? Bool ?? true
-        if !rememberTool {
-            UserDefaults.standard.removeObject(forKey: "effectsPreset")
-            UserDefaults.standard.removeObject(forKey: "effectsBrightness")
-            UserDefaults.standard.removeObject(forKey: "effectsContrast")
-            UserDefaults.standard.removeObject(forKey: "effectsSaturation")
-            UserDefaults.standard.removeObject(forKey: "effectsSharpness")
-            UserDefaults.standard.set(false, forKey: "beautifyEnabled")
-        }
 
         dependencies.rememberPreviousApp(NSWorkspace.shared.frontmostApplication)
         perf.step("rememberPreviousApp")
@@ -369,11 +369,44 @@ final class CaptureFlowCoordinator {
         switchActiveOverlay(to: mouseScreen)
     }
 
+    func prepareAdjacentScreens(for primary: OverlayWindowController, selection: NSRect) {
+        guard isCapturing, activeCaptureIntent == .area else { return }
+        let currentIDs = Set(overlayControllersStorage.compactMap { screenDisplayID(for: $0.screen) })
+        let excluded = dependencies.excludedWindowNumbers() + overlayControllersStorage.map(\.windowNumber)
+        let requestID = captureRequestID
+
+        for screen in NSScreen.screens where screen != primary.screen {
+            guard let id = screenDisplayID(for: screen), !currentIDs.contains(id),
+                  selection.intersects(screen.frame), adjacentCaptures.insert(id).inserted else { continue }
+            ScreenCaptureManager.captureScreen(screen, excludingWindowNumbers: excluded) { [weak self, weak primary] capture in
+                guard let self, requestID == self.captureRequestID else { return }
+                self.adjacentCaptures.remove(id)
+                guard let primary, let view = primary.overlayView,
+                      view.state != .idle, let capture else { return }
+
+                let screenOrigin = primary.screen.frame.origin
+                let global = primary.selectionRect.offsetBy(dx: screenOrigin.x, dy: screenOrigin.y)
+                let intersection = global.intersection(screen.frame)
+                guard !intersection.isEmpty else { return }
+                let controller = OverlayWindowController(capture: capture)
+                self.configureController(controller, screenName: screen.localizedName, t0: CFAbsoluteTimeGetCurrent())
+                controller.setRemoteSelection(
+                    intersection.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY),
+                    fullRect: global.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY)
+                )
+                self.overlayControllersStorage.append(controller)
+                controller.showOverlay(acceptInputIfReady: false)
+                controller.overlayWindow?.ignoresMouseEvents = false
+            }
+        }
+    }
+
     private func switchActiveOverlay(to screen: NSScreen) {
         guard !overlayControllersStorage.isEmpty else { return }
         overlayScreenSwitchInFlight = true
         let t0 = CFAbsoluteTimeGetCurrent()
         let excludeIDs = dependencies.excludedWindowNumbers()
+        adjacentCaptures.removeAll()
         let requestID = nextCaptureRequestID(reason: "screen switch to \(screen.localizedName)")
 
         clearOverlayControllersForScreenSwitch()
@@ -700,15 +733,7 @@ final class CaptureFlowCoordinator {
                 "[macshot-mem][overlay] FIRST FRAME DRAWN screen=\(screenName) \(MemoryDiagnostics.currentSummary())"
             )
         }
-        if let output = activeCaptureIntent?.ocrOutput {
-            controller.setAutoOCRMode(output: output)
-        }
-        if activeCaptureIntent?.startsInQuickSaveMode == true {
-            controller.setAutoQuickSaveMode()
-        }
-        if activeCaptureIntent?.startsInScrollCaptureMode == true {
-            controller.setAutoScrollCaptureMode()
-        }
+        if let intent = activeCaptureIntent { controller.configureCaptureIntent(intent) }
     }
 
     private func applyInitialOverlayStateIfNeeded(

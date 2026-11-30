@@ -1,6 +1,216 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "A free, open-source screenshot tool for macOS.\\nFully native — built with Swift and AppKit." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "免费、开源的 macOS 截图工具。\\n使用 Swift 和 AppKit 原生开发。"
+          }
+        }
+      }
+    },
+    "Compatible with AWS S3, Cloudflare R2, MinIO, Alibaba Cloud OSS, Tencent Cloud COS, and other S3-compatible storage services." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "兼容 AWS S3、Cloudflare R2、MinIO、阿里云 OSS、腾讯云 COS 等。"
+          }
+        }
+      }
+    },
+    "Completed screenshots are uploaded automatically to the selected provider without a prompt." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "执行截图后动作时，截图会直接上传到已选服务，无需再次确认。"
+          }
+        }
+      }
+    },
+    "Confirm manual uploads" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "手动上传前确认"
+          }
+        }
+      }
+    },
+    "Could not copy the screenshot." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法复制截图。"
+          }
+        }
+      }
+    },
+    "Detecting sensitive regions…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在识别需要打码的区域…"
+          }
+        }
+      }
+    },
+    "Do not record" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不记录"
+          }
+        }
+      }
+    },
+    "Files are uploaded to a \"macshot\" folder in your Google Drive. Everything stays private." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件会上传到 Google Drive 上的 macshot 文件夹，沿用你的云端分享权限。"
+          }
+        }
+      }
+    },
+    "Finish or cancel the current selection to switch capture modes." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "完成或取消当前选区后，即可切换截图模式。"
+          }
+        }
+      }
+    },
+    "Saving screenshot…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在保存截图…"
+          }
+        }
+      }
+    },
+    "Keep editable originals for redacted captures" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保留打码截图的可编辑原图"
+          }
+        }
+      }
+    },
+    "Preparing region detection. Try again in a moment." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在准备区域识别，请稍后再点。"
+          }
+        }
+      }
+    },
+    "Preparing the adjacent screen. Try again in a moment." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在准备相邻屏幕，请稍后重试。"
+          }
+        }
+      }
+    },
+    "Reauthorize Google Drive" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新授权 Google Drive"
+          }
+        }
+      }
+    },
+    "Redaction applied" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已应用打码"
+          }
+        }
+      }
+    },
+    "Redaction failed. Review the selection before exporting." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打码识别失败，请检查选区后再导出。"
+          }
+        }
+      }
+    },
+    "Reducing the history limit removes older captures. Turning history off keeps existing captures." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "降低上限会移除较旧的截图。关闭记录会保留已有截图。"
+          }
+        }
+      }
+    },
+    "Stores the unredacted image in local history so you can edit the redaction later." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将马赛克、模糊或填充矩形遮挡前的原图保存在本地历史中，便于再次编辑。"
+          }
+        }
+      }
+    },
+    "This screenshot is no longer available." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这张截图已不可用。"
+          }
+        }
+      }
+    },
+    "Upload complete" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上传完成"
+          }
+        }
+      }
+    },
+    "Wait for redaction to finish before exporting." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请等打码识别完成后再导出。"
+          }
+        }
+      }
+    },
     "Capture timed out. Please try again." : {
       "localizations" : {
         "en" : { "stringUnit" : { "state" : "translated", "value" : "Capture timed out. Please try again." } },

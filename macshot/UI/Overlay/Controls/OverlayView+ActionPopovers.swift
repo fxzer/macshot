@@ -4,7 +4,7 @@ extension OverlayView {
     func showUploadConfirmPopover(anchorRect: NSRect, anchorView: NSView? = nil) {
         let toggle = makeOverlayCheckbox(
             L("Confirm before upload"),
-            isOn: UserDefaults.standard.bool(forKey: "uploadConfirmEnabled")
+            isOn: UploadProvider.confirmsManualUpload
         ) {
             UserDefaults.standard.set($0, forKey: "uploadConfirmEnabled")
         }

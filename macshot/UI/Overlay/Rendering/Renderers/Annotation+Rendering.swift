@@ -1,7 +1,7 @@
 import Cocoa
 
 extension Annotation {
-    func draw(in context: NSGraphicsContext) {
+    func draw(in context: NSGraphicsContext, forExport: Bool = false) {
         NSGraphicsContext.current = context
 
         // Apply rotation around annotation center
@@ -35,11 +35,11 @@ extension Annotation {
         case .number:
             drawNumber()
         case .pixelate:
-            drawCensor(in: context)
+            drawCensor(in: context, forExport: forExport)
         case .blur:
             // Legacy: existing blur annotations from before the merge
             censorMode = .blur
-            drawCensor(in: context)
+            drawCensor(in: context, forExport: forExport)
         case .measure:
             drawMeasure()
         case .loupe:

@@ -64,12 +64,15 @@ final class OverlaySessionCoordinator {
         }
     }
 
-    func crossScreenImage(for controller: OverlayWindowController) -> NSImage? {
-        let others = overlayControllers.filter {
-            $0 !== controller && $0.remoteSelectionRect.width >= 1 && $0.remoteSelectionRect.height >= 1
+    func crossScreenImage(for controller: OverlayWindowController, includeAnnotations: Bool) -> NSImage? {
+        let others = overlayControllers.filter { $0 !== controller && !$0.remoteSelectionRect.isEmpty }
+        let origin = controller.screen.frame.origin
+        let global = controller.selectionRect.offsetBy(dx: origin.x, dy: origin.y)
+        let required = NSScreen.screens.filter { $0 != controller.screen && global.intersects($0.frame) }
+        guard !required.isEmpty, required.allSatisfy({ screen in others.contains { $0.screen == screen } }) else {
+            return nil
         }
-        guard !others.isEmpty else { return nil }
-        return stitchCrossScreenCapture(primary: controller, others: others)
+        return stitchCrossScreenCapture(primary: controller, others: others, includeAnnotations: includeAnnotations)
     }
 
     func handleWindowSnapStateChange(from controller: OverlayWindowController) {
@@ -145,7 +148,8 @@ final class OverlaySessionCoordinator {
 
     private func stitchCrossScreenCapture(
         primary: OverlayWindowController,
-        others: [OverlayWindowController]
+        others: [OverlayWindowController],
+        includeAnnotations: Bool
     ) -> NSImage? {
         let primaryOrigin = primary.screen.frame.origin
         let primarySelection = primary.selectionRect
@@ -185,7 +189,7 @@ final class OverlaySessionCoordinator {
         context.scaleBy(x: scale, y: scale)
 
         for controller in [primary] + others {
-            guard let screenshot = controller.screenshotImage else { continue }
+            guard let screenshot = controller.screenshotImage else { return nil }
             let screenFrame = controller.screen.frame
             let drawRect = NSRect(
                 x: screenFrame.origin.x - globalRect.origin.x,
@@ -204,6 +208,19 @@ final class OverlaySessionCoordinator {
             context.restoreGState()
         }
 
+        if includeAnnotations, let view = primary.overlayView {
+            view.ensureCensorAndLoupeAnnotationsBaked()
+            context.saveGState()
+            context.translateBy(x: -primarySelection.minX, y: -primarySelection.minY)
+            let graphics = NSGraphicsContext(cgContext: context, flipped: false)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = graphics
+            view.drawAnnotationListLive(
+                view.annotations, in: graphics, forExport: true, stitchedCanvasBounds: primarySelection
+            )
+            NSGraphicsContext.restoreGraphicsState()
+            context.restoreGState()
+        }
         guard let cgImage = context.makeImage() else { return nil }
         return NSImage(cgImage: cgImage, size: globalRect.size)
     }

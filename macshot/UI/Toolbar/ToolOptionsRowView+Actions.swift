@@ -165,7 +165,7 @@ extension ToolOptionsRowView {
             }.map { ObjectIdentifier($0) })
             ann.sourceImage = (mode == .solid)
                 ? ov.screenshotImage
-                : (ov.compositedImage(excluding: excluded) ?? ov.screenshotImage)
+                : ov.compositedImage(excluding: excluded)
         }
         ann.sourceImageBounds = ov.captureDrawRect
         ann.bakedBlurNSImage = nil

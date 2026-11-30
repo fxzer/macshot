@@ -14,6 +14,7 @@ enum ToolbarButtonAction: Equatable {
     case undo
     case redo
     case copy
+    case finishCapture
     case save
     case pin
     case ocr
@@ -331,6 +332,12 @@ class ToolbarLayout {
             var copyBtn = ToolbarButton(action: .copy, sfSymbol: "doc.on.doc", label: nil, tooltip: L("Copy"))
             beginQuickActionSection(&copyBtn)
             buttons.append(copyBtn)
+        }
+
+        if !isEditorMode {
+            var finish = ToolbarButton(action: .finishCapture, sfSymbol: "checkmark", label: nil, tooltip: L("Done") + " ↵")
+            beginQuickActionSection(&finish)
+            buttons.append(finish)
         }
 
         return buttons

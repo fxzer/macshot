@@ -23,12 +23,11 @@ extension AppDelegate: OverlayWindowControllerDelegate {
         dismissOverlays()
         guard let image = capturedImage else { return }
 
-        ScreenshotHistory.shared.add(
+        let entryID = ScreenshotHistory.shared.add(
             image: image,
             rawImage: annotationData?.rawImage,
             annotations: annotationData?.annotations
         )
-        let entryID = ScreenshotHistory.shared.entries.first?.id
         MemoryDiagnostics.snapshot(
             "AppDelegate.overlayDidConfirm.afterHistory",
             images: [("capturedImage", image), ("annotationRawImage", annotationData?.rawImage)],
@@ -93,6 +92,7 @@ extension AppDelegate: OverlayWindowControllerDelegate {
     }
 
     func overlayDidChangeSelection(_ controller: OverlayWindowController, globalRect: NSRect) {
+        captureFlowCoordinator.prepareAdjacentScreens(for: controller, selection: globalRect)
         overlaySessionCoordinator.changeSelection(from: controller, globalRect: globalRect)
     }
 
@@ -104,8 +104,8 @@ extension AppDelegate: OverlayWindowControllerDelegate {
         overlaySessionCoordinator.finishRemoteResize(from: controller, globalRect: globalRect)
     }
 
-    func overlayCrossScreenImage(_ controller: OverlayWindowController) -> NSImage? {
-        overlaySessionCoordinator.crossScreenImage(for: controller)
+    func overlayCrossScreenImage(_ controller: OverlayWindowController, includeAnnotations: Bool) -> NSImage? {
+        overlaySessionCoordinator.crossScreenImage(for: controller, includeAnnotations: includeAnnotations)
     }
 
     func overlayDidChangeWindowSnapState(_ controller: OverlayWindowController) {

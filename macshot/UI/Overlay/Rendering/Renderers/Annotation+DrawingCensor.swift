@@ -36,14 +36,28 @@ extension Annotation {
         }
     }
 
+    // 跨屏边界的打码从完整拼接画布采样。当前画布已经包含先绘制的标注。
+    func rebakeCensor(from canvas: CGImage?, canvasBounds: NSRect) {
+        bakedBlurNSImage = nil
+        sourceImage = canvas.map { NSImage(cgImage: $0, size: canvasBounds.size) }
+        sourceImageBounds = canvasBounds
+        bakePixelate()
+    }
+
     /// Unified censor drawing — dispatches based on censorMode.
-    func drawCensor(in context: NSGraphicsContext) {
+    func drawCensor(in context: NSGraphicsContext, forExport: Bool) {
         let rect = boundingRect
         guard rect.width > 2, rect.height > 2 else { return }
 
         // Baked (finalized) — draw the result
         if let baked = bakedBlurNSImage {
             baked.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1.0)
+            return
+        }
+
+        if forExport {
+            NSColor.black.setFill()
+            NSBezierPath(rect: rect).fill()
             return
         }
 

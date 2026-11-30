@@ -6,6 +6,7 @@
 //
 
 import AppKit
+import Darwin
 
 enum ImageSaveService {
 
@@ -55,16 +56,40 @@ enum ImageSaveService {
         kind: FilenameOutputKind = .screenshot
     ) -> Result<URL, Error> {
         let baseName = FilenameTemplateEngine.makeBaseName(kind: kind)
-        let fileURL = FilenameTemplateEngine.uniqueDestinationURL(
-            in: directoryURL,
-            baseName: baseName,
-            fileExtension: ImageEncoder.fileExtension
-        )
-        return save(image, to: fileURL)
+        let format = ImageEncoder.format
+        do {
+            try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+        } catch {
+            return .failure(SaveError.directoryCreationFailed(error))
+        }
+        guard let data = ImageEncoder.encode(image, as: format) else {
+            return .failure(SaveError.encodingFailed)
+        }
+
+        let temporary = directoryURL.appendingPathComponent(".macshot-\(UUID().uuidString).tmp")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        do {
+            try data.write(to: temporary, options: .withoutOverwriting)
+        } catch {
+            return .failure(SaveError.writeFailed(error))
+        }
+
+        var suffix = 1
+        while true {
+            let name = suffix == 1 ? baseName : "\(baseName) \(suffix)"
+            let target = directoryURL.appendingPathComponent(name).appendingPathExtension(format.fileExtension)
+            let status = renamex_np(temporary.path, target.path, UInt32(RENAME_EXCL))
+            if status == 0 { return .success(target) }
+            let error = errno
+            guard error == EEXIST else {
+                return .failure(SaveError.writeFailed(NSError(domain: NSPOSIXErrorDomain, code: Int(error))))
+            }
+            suffix += 1
+        }
     }
 
     /// 保存图片到指定文件路径，必要时递归创建父目录
-    static func save(_ image: NSImage, to fileURL: URL) -> Result<URL, Error> {
+    static func save(_ image: NSImage, to fileURL: URL, format: ImageEncoder.Format = ImageEncoder.format) -> Result<URL, Error> {
         let directoryURL = fileURL.deletingLastPathComponent()
 
         do {
@@ -76,7 +101,7 @@ enum ImageSaveService {
             return .failure(SaveError.directoryCreationFailed(error))
         }
 
-        guard let imageData = ImageEncoder.encode(image) else {
+        guard let imageData = ImageEncoder.encode(image, as: format) else {
             return .failure(SaveError.encodingFailed)
         }
 
@@ -89,6 +114,18 @@ enum ImageSaveService {
     }
 
     // MARK: - Async Save
+
+    static func saveAsync(
+        _ image: NSImage,
+        to fileURL: URL,
+        format: ImageEncoder.Format,
+        completion: @escaping @MainActor (Result<URL, Error>) -> Void
+    ) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = save(image, to: fileURL, format: format)
+            DispatchQueue.main.async { completion(result) }
+        }
+    }
 
     /// 异步保存图片到默认目录
     /// - Parameters:

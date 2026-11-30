@@ -424,18 +424,19 @@ private class PinView: NSView {
     }
 
     @objc private func saveImage() {
-        guard let imageData = ImageEncoder.encode(imageAsset, source: .display) else { return }
-
+        let image = imageAsset.image(for: .display)
+        let format = ImageEncoder.format
         let savePanel = NSSavePanel()
-        savePanel.allowedContentTypes = [ImageEncoder.utType]
-        savePanel.nameFieldStringValue = "macshot_\(OverlayWindowController.formattedTimestamp()).\(ImageEncoder.fileExtension)"
-
+        savePanel.allowedContentTypes = [format.utType]
+        savePanel.nameFieldStringValue = FilenameTemplateEngine.makeFilename(
+            kind: .screenshot, fileExtension: format.fileExtension
+        )
         savePanel.directoryURL = SaveDirectoryAccess.directoryHint()
 
         FilePanelPresenter.begin(savePanel, ownerWindow: window) { response in
-            if response == .OK, let url = savePanel.url {
-                try? imageData.write(to: url)
-                SaveDirectoryAccess.save(url: url.deletingLastPathComponent())
+            guard response == .OK, let url = savePanel.url else { return }
+            ImageSaveService.saveAsync(image, to: url, format: format) { result in
+                (NSApp.delegate as? AppDelegate)?.showSaveResultToast(result)
             }
         }
     }

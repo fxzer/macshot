@@ -41,9 +41,17 @@ class OverlayView: NSView {
         }
     }
 
+    var redactionRequestID: UUID?
+    var cancelRedactionRequest: (() -> Void)?
+
     var screenshotImage: NSImage? {
         didSet {
             _loupeSourceCGImage = nil
+            if screenshotImage !== oldValue {
+                cancelPendingRedaction()
+                barcodeDetector.cancel()
+                invalidateRegionSnapCache()
+            }
             // Set needsDisplay synchronously so the first frame includes the
             // screenshot image — avoids a blank overlay flash.
             needsDisplay = true
@@ -497,7 +505,13 @@ class OverlayView: NSView {
 extension OverlayView {
     var selectionRect: NSRect {
         get { interactionState.selectionRect }
-        set { interactionState.selectionRect = newValue }
+        set {
+            if newValue != interactionState.selectionRect {
+                cancelPendingRedaction()
+                barcodeDetector.cancel()
+            }
+            interactionState.selectionRect = newValue
+        }
     }
 
     var remoteSelectionRect: NSRect {

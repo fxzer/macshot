@@ -308,40 +308,14 @@ extension OverlayView {
             shouldRebuildToolbar = true
             redo()
         case .copy:
-            overlayDelegate?.overlayViewDidConfirm()
+            overlayDelegate?.overlayViewDidRequestCopy()
+        case .finishCapture:
+            overlayDelegate?.overlayViewDidRequestQuickSave()
         case .save:
             overlayDelegate?.overlayViewDidRequestFileSave()
         case .upload:
-            let confirmEnabled = UserDefaults.standard.bool(forKey: "uploadConfirmEnabled")
-            if confirmEnabled {
-                let provider = UserDefaults.standard.string(forKey: DefaultsKey.uploadProvider) ?? "imgbb"
-                let title: String
-                switch provider {
-                case "gdrive":
-                    title = L("Upload to Google Drive?")
-                case "s3":
-                    title = L("Upload to S3?")
-                case "smms":
-                    title = L("Upload to SM.MS?")
-                case "cfimgbed":
-                    title = L("Upload to CloudFlare ImgBed?")
-                default:
-                    title = L("Upload to imgbb.com?")
-                }
-                let alert = NSAlert()
-                alert.messageText = title
-                alert.informativeText = L("Your screenshot will be uploaded.")
-                alert.addButton(withTitle: L("Upload"))
-                alert.addButton(withTitle: L("Cancel"))
-                alert.alertStyle = .informational
-                let originalLevel = window?.level ?? .statusBar
-                window?.level = .normal
-                let response = alert.runModal()
-                window?.level = originalLevel
-                if response == .alertFirstButtonReturn {
-                    overlayDelegate?.overlayViewDidRequestUpload()
-                }
-            } else {
+            let provider = UploadProvider.current
+            if provider.confirmManualUpload(from: window) {
                 overlayDelegate?.overlayViewDidRequestUpload()
             }
         case .share:

@@ -57,17 +57,13 @@ enum FilenameTemplateEngine {
         return makeBaseName(format: format, context: context)
     }
 
-    static func uniqueDestinationURL(in directoryURL: URL, baseName: String, fileExtension: String) -> URL {
-        let sanitizedExtension = fileExtension.isEmpty ? "" : ".\(fileExtension)"
-        var candidate = directoryURL.appendingPathComponent(baseName + sanitizedExtension)
-        var suffix = 2
-
-        while FileManager.default.fileExists(atPath: candidate.path) {
-            candidate = directoryURL.appendingPathComponent("\(baseName) \(suffix)\(sanitizedExtension)")
-            suffix += 1
+    static func makeUploadFilename(fileExtension: String) -> String {
+        var format = TokenFilenameFormat.sharedFormat
+        if !format.tokens.contains(.shortCode) {
+            format.tokens.append(contentsOf: [.text("_"), .shortCode])
         }
-
-        return candidate
+        let context = FilenameTemplateContext(kind: .screenshot, shortCode: makeShortCode(length: 12))
+        return "\(makeBaseName(format: format, context: context)).\(fileExtension)"
     }
 
     static func makeShortCode(length: Int = 4) -> String {

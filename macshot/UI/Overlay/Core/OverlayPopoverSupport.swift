@@ -9,17 +9,6 @@ enum OverlayPopoverPalette {
     static let labelFont = NSFont.systemFont(ofSize: 11, weight: .medium)
 }
 
-typealias OverlayRedactionAction = (
-    _ screenshot: NSImage,
-    _ selectionRect: NSRect,
-    _ captureDrawRect: NSRect,
-    _ redactTool: AnnotationTool,
-    _ color: NSColor,
-    _ sourceImage: NSImage?,
-    _ sourceImageBounds: NSRect,
-    _ completion: @escaping ([Annotation]) -> Void
-) -> Void
-
 final class OverlayControlAction: NSObject {
     private let handler: (NSControl) -> Void
 

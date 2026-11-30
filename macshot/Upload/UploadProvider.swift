@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// Typed wrapper around the raw `"uploadProvider"` UserDefaults string.
 ///
@@ -18,6 +18,29 @@ enum UploadProvider: String {
     static var current: UploadProvider {
         let raw = UserDefaults.standard.string(forKey: DefaultsKey.uploadProvider) ?? "imgbb"
         return UploadProvider(rawValue: raw) ?? .imgbb
+    }
+
+    static var confirmsManualUpload: Bool {
+        UserDefaults.standard.object(forKey: "uploadConfirmEnabled") as? Bool ?? true
+    }
+
+    func confirmManualUpload(from window: NSWindow?) -> Bool {
+        guard Self.confirmsManualUpload else { return true }
+
+        let alert = NSAlert()
+        switch self {
+        case .gdrive: alert.messageText = L("Upload to Google Drive?")
+        case .s3: alert.messageText = L("Upload to S3?")
+        case .cfimgbed: alert.messageText = L("Upload to CloudFlare ImgBed?")
+        case .imgbb: alert.messageText = L("Upload to imgbb.com?")
+        }
+        alert.informativeText = L("Your screenshot will be uploaded.")
+        alert.addButton(withTitle: L("Upload"))
+        alert.addButton(withTitle: L("Cancel"))
+        let originalLevel = window?.level
+        window?.level = .normal
+        defer { if let originalLevel { window?.level = originalLevel } }
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     /// Localized error text if this provider is not ready to upload (missing config /

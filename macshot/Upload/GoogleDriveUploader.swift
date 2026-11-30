@@ -39,8 +39,12 @@ final class GoogleDriveUploader: NSObject, ASWebAuthenticationPresentationContex
 
     // MARK: - Public API
 
+    static let authorizationDidChange = Notification.Name("macshot.googleDriveAuthorizationDidChange")
+
+    private(set) var requiresReauthorization = false
+
     var isSignedIn: Bool {
-        loadRefreshToken() != nil
+        !requiresReauthorization && loadRefreshToken() != nil
     }
 
     // MARK: - Helpers
@@ -147,6 +151,7 @@ final class GoogleDriveUploader: NSObject, ASWebAuthenticationPresentationContex
         deleteTokens()
         UserDefaults.standard.removeObject(forKey: "gdriveUserEmail")
         macShotFolderID = nil
+        requiresReauthorization = false
     }
 
     /// Upload a file (image or video) to the macshot folder.
@@ -178,22 +183,6 @@ final class GoogleDriveUploader: NSObject, ASWebAuthenticationPresentationContex
                 }
             }
         }
-    }
-
-    /// Upload an NSImage.
-    func uploadImage(
-        _ image: NSImage,
-        progress: ((Double) -> Void)? = nil,
-        completion: @escaping (Result<String, Error>) -> Void
-    ) {
-        guard let data = ImageEncoder.encode(image) else {
-            completion(.failure(Self.error("Failed to encode image")))
-            return
-        }
-        let ext = ImageEncoder.fileExtension
-        let mime = ImageEncoder.utType.preferredMIMEType ?? "application/octet-stream"
-        let filename = FilenameTemplateEngine.makeFilename(kind: .screenshot, fileExtension: ext)
-        upload(data: data, filename: filename, mimeType: mime, progress: progress, completion: completion)
     }
 
     // MARK: - OAuth Token Exchange
@@ -271,6 +260,8 @@ final class GoogleDriveUploader: NSObject, ASWebAuthenticationPresentationContex
             self.fetchUserEmail(accessToken: accessToken)
 
             DispatchQueue.main.async {
+                self.requiresReauthorization = false
+                NotificationCenter.default.post(name: Self.authorizationDidChange, object: nil)
                 NSApp.activate(ignoringOtherApps: true)
                 completion(true)
             }
@@ -304,23 +295,32 @@ final class GoogleDriveUploader: NSObject, ASWebAuthenticationPresentationContex
 
         request.httpBody = body.data(using: .utf8)
 
-        URLSession.shared.dataTask(with: request) { [weak self] data, _, error in
-            guard let self = self, let data = data, error == nil,
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let accessToken = json["access_token"] as? String else {
-                DispatchQueue.main.async { completion(false) }
-                return
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+            let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, error == nil, self.loadRefreshToken() == refreshToken else {
+                    completion(false)
+                    return
+                }
+                let status = (response as? HTTPURLResponse)?.statusCode
+                if status == 400, json?["error"] as? String == "invalid_grant" {
+                    self.signOut()
+                    self.requiresReauthorization = true
+                    NotificationCenter.default.post(name: Self.authorizationDidChange, object: nil)
+                    completion(false)
+                    return
+                }
+                guard let accessToken = json?["access_token"] as? String else {
+                    completion(false)
+                    return
+                }
+                let expiresIn = json?["expires_in"] as? Int ?? 3600
+                var tokens = self.loadTokens()
+                tokens.accessToken = accessToken
+                tokens.expiry = Date().addingTimeInterval(TimeInterval(expiresIn - 60)).timeIntervalSince1970
+                self.saveTokens(tokens)
+                completion(true)
             }
-
-            let expiresIn = json["expires_in"] as? Int ?? 3600
-            let expiry = Date().addingTimeInterval(TimeInterval(expiresIn - 60))
-
-            var tokens = self.loadTokens()
-            tokens.accessToken = accessToken
-            tokens.expiry = expiry.timeIntervalSince1970
-            self.saveTokens(tokens)
-
-            DispatchQueue.main.async { completion(true) }
         }.resume()
     }
 

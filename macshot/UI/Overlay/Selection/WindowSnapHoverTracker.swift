@@ -12,6 +12,7 @@ final class SnapHoverTracker<Target: Equatable> {
     typealias Handler = @MainActor (_ target: Target?) -> Void
 
     private(set) var target: Target?
+    private(set) var resolvedPoint: NSPoint?
     private var generation: UInt = 0
     private var isQueryInFlight = false
     private var pendingPoint: NSPoint?
@@ -29,7 +30,7 @@ final class SnapHoverTracker<Target: Equatable> {
         isQueryInFlight = true
         let generation = self.generation
         query(point) { [weak self] target in
-            self?.finishQuery(with: target, generation: generation)
+            self?.finishQuery(with: target, at: point, generation: generation)
         }
     }
 
@@ -39,6 +40,7 @@ final class SnapHoverTracker<Target: Equatable> {
         generation &+= 1
         isQueryInFlight = false
         pendingPoint = nil
+        resolvedPoint = nil
         query = nil
         handler = nil
         guard target != nil else { return false }
@@ -46,9 +48,10 @@ final class SnapHoverTracker<Target: Equatable> {
         return true
     }
 
-    private func finishQuery(with result: Target?, generation: UInt) {
+    private func finishQuery(with result: Target?, at point: NSPoint, generation: UInt) {
         guard generation == self.generation, let query, let handler else { return }
         isQueryInFlight = false
+        resolvedPoint = point
         if result != target {
             target = result
             handler(result)

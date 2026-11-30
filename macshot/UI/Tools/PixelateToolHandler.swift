@@ -18,7 +18,7 @@ final class PixelateToolHandler: AnnotationToolHandler {
         )
         annotation.censorMode = mode
         // All censor modes (including solid and erase) need sourceImage to sample background color
-        annotation.sourceImage = canvas.compositedImage() ?? canvas.screenshotImage
+        annotation.sourceImage = canvas.compositedImage()
         annotation.sourceImageBounds = canvas.captureDrawRect
         return annotation
     }

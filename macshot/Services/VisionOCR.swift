@@ -59,42 +59,72 @@ enum VisionOCR {
         timeout: TimeInterval = recognitionTimeout,
         completion: @escaping (Result<String, Error>) -> Void
     ) {
+        perform(makeTextRecognitionRequest(level: level) { _, _ in }, on: cgImage, timeout: timeout) { result in
+            completion(result.map { observations in
+                observations.compactMap {
+                    ($0 as? VNRecognizedTextObservation)?.topCandidates(1).first?.string
+                }.joined(separator: "\n")
+            })
+        }
+    }
+
+    @discardableResult
+    static func perform(
+        _ request: VNRequest,
+        on cgImage: CGImage,
+        timeout: TimeInterval = recognitionTimeout,
+        queue: DispatchQueue = .global(qos: .userInitiated),
+        completion: @escaping (Result<[VNObservation], Error>) -> Void
+    ) -> () -> Void {
         let lock = NSLock()
         var delivered = false
-        func deliverOnce(_ result: Result<String, Error>) {
-            lock.lock()
-            let alreadyDelivered = delivered
-            delivered = true
-            lock.unlock()
-            guard !alreadyDelivered else { return }
-            DispatchQueue.main.async { completion(result) }
+        var cancelled = false
+        func canStart() -> Bool {
+            lock.withLock { !delivered && !cancelled }
         }
-
-        let request = makeTextRecognitionRequest(level: level) { request, error in
-            if let error = error {
-                deliverOnce(.failure(error))
-                return
+        @discardableResult
+        func deliverOnce(_ result: Result<[VNObservation], Error>) -> Bool {
+            let accepted = lock.withLock {
+                guard !delivered, !cancelled else { return false }
+                delivered = true
+                return true
             }
-            let lines = (request.results as? [VNRecognizedTextObservation])?
-                .compactMap { $0.topCandidates(1).first?.string } ?? []
-            deliverOnce(.success(lines.joined(separator: "\n")))
+            guard accepted else { return false }
+            DispatchQueue.main.async {
+                if !lock.withLock({ cancelled }) { completion(result) }
+            }
+            return true
         }
 
-        DispatchQueue.global(qos: .userInitiated).async {
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-                lock.lock()
-                let alreadyDelivered = delivered
-                lock.unlock()
-                guard !alreadyDelivered else { return }
+        let watchdog = DispatchWorkItem {
+            if deliverOnce(.failure(RecognitionTimeoutError(seconds: timeout))) {
                 request.cancel()
-                deliverOnce(.failure(RecognitionTimeoutError(seconds: timeout)))
             }
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: watchdog)
+        queue.async {
+            defer { watchdog.cancel() }
+            guard canStart() else { return }
             do {
                 try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
+                guard let observations = request.results else {
+                    deliverOnce(.failure(CocoaError(.coderInvalidValue)))
+                    return
+                }
+                deliverOnce(.success(observations))
             } catch {
-                // perform() can throw without ever invoking the request callback.
                 deliverOnce(.failure(error))
             }
+        }
+
+        return {
+            let shouldCancel = lock.withLock {
+                guard !cancelled else { return false }
+                cancelled = true
+                return !delivered
+            }
+            watchdog.cancel()
+            if shouldCancel { DispatchQueue.global(qos: .userInitiated).async { request.cancel() } }
         }
     }
 

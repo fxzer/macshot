@@ -48,14 +48,12 @@ final class FocusCoordinator {
     }
 
     func returnFocusIfNeeded(
-        isRecordingInProgress: @escaping @MainActor () -> Bool,
         visibleWindows: @escaping @MainActor () -> [NSWindow]
     ) {
         let appToActivate = previousApp
         previousApp = nil
 
         DispatchQueue.main.async {
-            if isRecordingInProgress() { return }
 
             let hasVisibleWindows = visibleWindows().contains {
                 $0.isVisible && $0.styleMask.contains(.titled)

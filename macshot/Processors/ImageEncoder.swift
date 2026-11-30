@@ -12,6 +12,19 @@ enum ImageEncoder {
         case jpeg = "jpeg"
         case heic = "heic"
         case webp = "webp"
+
+        var fileExtension: String {
+            self == .jpeg ? "jpg" : rawValue
+        }
+
+        var utType: UTType {
+            switch self {
+            case .png: return .png
+            case .jpeg: return .jpeg
+            case .heic: return .heic
+            case .webp: return .webP
+            }
+        }
     }
 
     static var format: Format {
@@ -41,23 +54,8 @@ enum ImageEncoder {
         return val ?? true  // on by default
     }
 
-    static var fileExtension: String {
-        switch format {
-        case .png: return "png"
-        case .jpeg: return "jpg"
-        case .heic: return "heic"
-        case .webp: return "webp"
-        }
-    }
-
-    static var utType: UTType {
-        switch format {
-        case .png: return .png
-        case .jpeg: return .jpeg
-        case .heic: return .heic
-        case .webp: return .webP
-        }
-    }
+    static var fileExtension: String { format.fileExtension }
+    static var utType: UTType { format.utType }
 
     // MARK: - Shared bitmap creation
 
@@ -195,7 +193,7 @@ enum ImageEncoder {
     }
 
     /// Encode an NSImage to Data in the configured format.
-    static func encode(_ image: NSImage) -> Data? {
+    static func encode(_ image: NSImage, as format: Format = ImageEncoder.format) -> Data? {
         guard let bitmap = makeBitmap(image) else { return nil }
         let scale = effectiveScale(source: image, bitmap: bitmap)
 
@@ -361,11 +359,9 @@ enum ImageEncoder {
 
     // MARK: - Clipboard
 
-    static func copyToClipboard(_ asset: CaptureImageAsset, source: CaptureImageExportSource = .display, completion: (() -> Void)? = nil) {
+    static func copyToClipboard(_ asset: CaptureImageAsset, source: CaptureImageExportSource = .display, completion: ((Int?) -> Void)? = nil) {
         copyToClipboard(asset.image(for: source), completion: completion)
     }
-
-    private static var clipboardGeneration = 0
 
     /// Copy image to pasteboard as PNG.
     /// Explicitly sets PNG data so receiving apps (browsers, editors) get
@@ -378,28 +374,20 @@ enum ImageEncoder {
     /// entries — filename + generic icon, never a thumbnail — while image-data
     /// entries get the "Image (WxH)" preview. Finder pastes raw image data by
     /// creating a file anyway, so the URL is not needed for that either.
-    static func copyToClipboard(_ image: NSImage, completion: (() -> Void)? = nil) {
-        clipboardGeneration += 1
-        let currentGen = clipboardGeneration
-        let pasteboard = NSPasteboard.general
+    static func copyToClipboard(
+        _ image: NSImage, intent: PasteboardWriter.WriteIntent? = nil, completion: ((Int?) -> Void)? = nil
+    ) {
+        let intent = intent ?? PasteboardWriter.beginWrite()
 
         // PNG encode on background thread (the expensive part), then atomic write to pasteboard on main.
         // pasteboard.clearContents() MUST NOT be called before data is ready: clearing advances changeCount
         // immediately, causing Raycast and other clipboard monitors to inspect an empty pasteboard. The subsequent
         // setData does NOT advance changeCount, leaving clipboard managers permanently unaware of the new image.
         DispatchQueue.global(qos: .userInitiated).async {
-            guard let pngData = encodePNG(image) else {
-                DispatchQueue.main.async { completion?() }
-                return
-            }
+            let pngData = encodePNG(image)
             DispatchQueue.main.async {
-                guard currentGen == clipboardGeneration else {
-                    completion?()
-                    return
-                }
-                pasteboard.clearContents()
-                pasteboard.setData(pngData, forType: .png)
-                completion?()
+                let changeCount = pngData.flatMap { PasteboardWriter.writeImage($0, ifCurrent: intent) }
+                completion?(changeCount)
             }
         }
     }
