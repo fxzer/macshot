@@ -76,8 +76,21 @@ final class ScreenshotHistory {
         let entry: HistoryEntry
         let image: NSImage
         let rawImage: NSImage?
-        let annotationData: Data?
+        let write: PendingWrite
+    }
+
+    private nonisolated final class PendingWrite: Sendable {
         let file: PendingPNG
+        let thumbnail: CGImage?
+        let raw: PendingPNG?
+        let annotationData: Data?
+
+        init(file: PendingPNG, thumbnail: CGImage?, raw: PendingPNG?, annotationData: Data?) {
+            self.file = file
+            self.thumbnail = thumbnail
+            self.raw = raw
+            self.annotationData = annotationData
+        }
     }
 
     nonisolated struct PendingPNG: Sendable {
@@ -148,11 +161,17 @@ final class ScreenshotHistory {
             hasAnnotations: editable, thumbnail: thumb
         )
         let file = PendingPNG(image: main, scale: Self.storageScale(image, pixelWidth: main.width))
-        let previousPendingStem = pending[id]?.entry.fileStem
-        let contents = PendingCapture(
-            entry: entry, image: image, rawImage: editable ? rawImage : nil,
-            annotationData: editable ? annotationData : nil, file: file
+        let rawFile: PendingPNG? = if editable, let raw, let rawImage {
+            PendingPNG(image: raw, scale: Self.storageScale(rawImage, pixelWidth: raw.width))
+        } else {
+            nil
+        }
+        let write = PendingWrite(
+            file: file, thumbnail: thumb.cgImage(forProposedRect: nil, context: nil, hints: nil),
+            raw: rawFile, annotationData: editable ? annotationData : nil
         )
+        let previousPendingStem = pending[id]?.entry.fileStem
+        let contents = PendingCapture(entry: entry, image: image, rawImage: editable ? rawImage : nil, write: write)
         pending[id] = contents
         if let index = entries.firstIndex(where: { $0.id == id }) {
             entries[index] = entry
@@ -161,23 +180,20 @@ final class ScreenshotHistory {
         }
 
         let dir = historyDir
-        let rawScale = raw.flatMap { cg in rawImage.map { Self.storageScale($0, pixelWidth: cg.width) } } ?? 1
-        let thumbCG = thumb.cgImage(forProposedRect: nil, context: nil, hints: nil)
         let stem = entry.fileStem
-        persistenceQueue.async { [weak self] in
+        // 只有当前待写版本持有像素。排队时被删除或替换的版本直接跳过。
+        persistenceQueue.async { [weak self, weak write] in
+            guard let write else { return }
             let written = autoreleasepool {
                 do {
-                    try file.write(to: dir.appendingPathComponent("\(stem).png"))
-                } catch {
-                    return false
-                }
-                if let thumbCG { _ = Self.writePNG(thumbCG, to: dir.appendingPathComponent("\(stem)_thumb.png")) }
-                guard editable, let raw, let annotationData else { return true }
-                guard Self.writePNG(raw, to: dir.appendingPathComponent("\(stem)_raw.png"), scale: rawScale) else {
-                    return false
-                }
-                do {
-                    try annotationData.write(to: dir.appendingPathComponent("\(stem)_annotations.json"), options: .atomic)
+                    try write.file.write(to: dir.appendingPathComponent("\(stem).png"))
+                    if let thumbnail = write.thumbnail {
+                        _ = Self.writePNG(thumbnail, to: dir.appendingPathComponent("\(stem)_thumb.png"))
+                    }
+                    if let raw = write.raw, let annotationData = write.annotationData {
+                        try raw.write(to: dir.appendingPathComponent("\(stem)_raw.png"))
+                        try annotationData.write(to: dir.appendingPathComponent("\(stem)_annotations.json"), options: .atomic)
+                    }
                     return true
                 } catch {
                     return false
@@ -302,7 +318,7 @@ final class ScreenshotHistory {
 
     func pendingPNG(for entry: HistoryEntry) -> PendingPNG? {
         guard let capture = pending[entry.id], capture.entry.fileStem == entry.fileStem else { return nil }
-        return capture.file
+        return capture.write.file
     }
 
     private func notifyFileWaiters(for stem: String, url: URL?) {
@@ -317,7 +333,7 @@ final class ScreenshotHistory {
     }
 
     func loadAnnotations(for entry: HistoryEntry) -> [Annotation]? {
-        if let snapshot = pending[entry.id] { return snapshot.annotationData.flatMap(AnnotationSerializer.decode) }
+        if let snapshot = pending[entry.id] { return snapshot.write.annotationData.flatMap(AnnotationSerializer.decode) }
         guard entry.hasAnnotations,
               let data = try? Data(contentsOf: historyDir.appendingPathComponent("\(entry.fileStem)_annotations.json"))
         else { return nil }
@@ -332,12 +348,19 @@ final class ScreenshotHistory {
         NSImage(contentsOf: historyDir.appendingPathComponent("\(fileStem)_thumb.png"))
     }
 
+    nonisolated static func cachedPreview(historyDir: URL, fileStem: String, fileExtension: String) -> NSImage? {
+        previewCache.lookup(historyDir.appendingPathComponent("\(fileStem).\(fileExtension)")).0
+    }
+
     nonisolated static func loadPreviewInBackground(
         historyDir: URL, fileStem: String, fileExtension: String
     ) -> NSImage? {
-        let previewURL = historyDir.appendingPathComponent("\(fileStem)_preview.png")
-        if let preview = NSImage(contentsOf: previewURL) { return preview }
         let url = historyDir.appendingPathComponent("\(fileStem).\(fileExtension)")
+        let (cached, generation) = previewCache.lookup(url)
+        if let cached { return cached }
+        let previewURL = historyDir.appendingPathComponent("\(fileStem)_preview.png")
+        if FileManager.default.fileExists(atPath: previewURL.path),
+           let preview = NSImage(contentsOf: previewURL) { return preview }
         let options = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -345,7 +368,40 @@ final class ScreenshotHistory {
         ] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let preview = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
-        return NSImage(cgImage: preview, size: NSSize(width: preview.width, height: preview.height))
+        let image = NSImage(cgImage: preview, size: NSSize(width: preview.width, height: preview.height))
+        previewCache.insert(image, for: url, cost: preview.bytesPerRow * preview.height, generation: generation)
+        return image
+    }
+
+    private nonisolated static let previewCache = PreviewCache()
+
+    private nonisolated final class PreviewCache: @unchecked Sendable {
+        private let images = NSCache<NSURL, NSImage>()
+        private let lock = NSLock()
+        private var generation: UInt64 = 0
+
+        init() {
+            images.countLimit = 48
+            images.totalCostLimit = 12 * 1024 * 1024
+        }
+
+        func lookup(_ url: URL) -> (NSImage?, UInt64) {
+            lock.withLock { (images.object(forKey: url as NSURL), generation) }
+        }
+
+        func insert(_ image: NSImage, for url: URL, cost: Int, generation: UInt64) {
+            lock.withLock {
+                guard generation == self.generation else { return }
+                images.setObject(image, forKey: url as NSURL, cost: cost)
+            }
+        }
+
+        func remove(_ url: URL) {
+            lock.withLock {
+                generation &+= 1
+                images.removeObject(forKey: url as NSURL)
+            }
+        }
     }
 
     private func ordered(_ records: [String: HistoryEntry]) -> [HistoryEntry] {
@@ -401,12 +457,17 @@ final class ScreenshotHistory {
     private func deleteFiles(_ entry: HistoryEntry) {
         let stem = entry.fileStem
         let dir = historyDir
+        let original = dir.appendingPathComponent("\(stem).\(entry.fileExtension)")
+        Self.previewCache.remove(original)
+        thumbnails.removeObject(forKey: stem as NSString)
         let names = [
             "\(stem).\(entry.fileExtension)", "\(stem)_thumb.png",
             "\(stem)_preview.png", "\(stem)_raw.png", "\(stem)_annotations.json"
         ]
         persistenceQueue.async {
             for name in names { try? FileManager.default.removeItem(at: dir.appendingPathComponent(name)) }
+            // 淘汰在等待磁盘删除期间重新读取的预览。
+            Self.previewCache.remove(original)
         }
     }
 

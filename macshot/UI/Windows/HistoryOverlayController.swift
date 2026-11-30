@@ -560,6 +560,13 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
         fullPreviewStems.formIntersection(retained)
         let history = ScreenshotHistory.shared
         let directory = history.historyDir
+        for entry in nearby where !fullPreviewStems.contains(entry.fileStem) {
+            if let image = ScreenshotHistory.cachedPreview(
+                historyDir: directory, fileStem: entry.fileStem, fileExtension: entry.fileExtension
+            ) {
+                applyLoadedPreview(image, stem: entry.fileStem, isFull: true)
+            }
+        }
         let missing = nearby.filter { !fullPreviewStems.contains($0.fileStem) }
         let pending = missing.filter { history.pendingPNG(for: $0) != nil }
         let waitingStems = Set(pending.map(\.fileStem))
@@ -580,6 +587,10 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
             }
         }
         controller?.previewLoadTask?.cancel()
+        guard !onDisk.isEmpty else {
+            controller?.previewLoadTask = nil
+            return
+        }
         controller?.previewLoadTask = Task.detached(priority: .userInitiated) { [weak self] in
             // 先交付附近卡片的小图，再逐张解码较大的预览。
             for entry in missingThumbnails {
