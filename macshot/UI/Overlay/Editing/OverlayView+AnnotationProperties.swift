@@ -106,7 +106,7 @@ extension OverlayView {
         let targets = selectedAnnotations.filter { $0.tool != .text }
         guard !targets.isEmpty else { return }
         for ann in targets {
-            let grad = AnnotationGradient.nextRandom()
+            let grad = AnnotationGradient.nextRandom(for: ann.tool)
             let alpha: CGFloat = (ann.tool == .marker || ann.tool == .measure) ? 1.0 : currentColorOpacity
             ann.strokeGradient = grad
             ann.color = grad.primaryColor.withAlphaComponent(alpha)

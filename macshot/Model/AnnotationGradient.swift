@@ -7,8 +7,9 @@ struct AnnotationGradient: Equatable {
     var locations: [CGFloat]
     /// Gradient angle in degrees in AppKit coordinates (0 = left→right, 90 = bottom→top, -90 = top→bottom).
     var angle: CGFloat
+    let usesNormalizedBounds: Bool
 
-    init(colors: [NSColor], locations: [CGFloat]? = nil, angle: CGFloat = -45) {
+    init(colors: [NSColor], locations: [CGFloat]? = nil, angle: CGFloat = -45, usesNormalizedBounds: Bool = false) {
         let validColors = colors.count >= 2 ? colors : [.systemPurple, .systemBlue]
         self.colors = validColors.map { $0.usingColorSpace(.sRGB) ?? $0 }
         if let locations, locations.count == validColors.count {
@@ -18,6 +19,7 @@ struct AnnotationGradient: Equatable {
             self.locations = (0..<count).map { CGFloat($0) / CGFloat(count - 1) }
         }
         self.angle = angle
+        self.usesNormalizedBounds = usesNormalizedBounds
     }
 
     /// Primary representative color (used as fallback color and for cursor/preview seeding).
@@ -53,8 +55,16 @@ struct AnnotationGradient: Equatable {
     /// Compute edge-to-edge gradient start and end points inside `rect` at `angle`.
     func startEndPoints(in rect: NSRect) -> (NSPoint, NSPoint) {
         let rad = angle * .pi / 180.0
-        let dx = cos(rad)
-        let dy = sin(rad)
+        var dx = cos(rad)
+        var dy = sin(rad)
+        if usesNormalizedBounds {
+            // 在单位矩形上计算颜色进度，让横边和竖边都有足够的渐变跨度。
+            dx /= max(rect.width, 1)
+            dy /= max(rect.height, 1)
+            let length = hypot(dx, dy)
+            dx /= length
+            dy /= length
+        }
         let halfSpan = max(1, (rect.width * abs(dx) + rect.height * abs(dy)) / 2)
         let cx = rect.midX
         let cy = rect.midY
@@ -65,7 +75,8 @@ struct AnnotationGradient: Equatable {
     }
 
     static func == (lhs: AnnotationGradient, rhs: AnnotationGradient) -> Bool {
-        guard abs(lhs.angle - rhs.angle) < 0.01,
+        guard lhs.usesNormalizedBounds == rhs.usesNormalizedBounds,
+              abs(lhs.angle - rhs.angle) < 0.01,
               lhs.colors.count == rhs.colors.count,
               lhs.locations.count == rhs.locations.count
         else { return false }
@@ -136,49 +147,35 @@ struct AnnotationGradient: Equatable {
 
     @MainActor private static var lastRandomHue: CGFloat?
 
-    /// Generates a vivid, harmonious 2- or 3-stop gradient with guaranteed hue separation from the previous stroke.
+    /// 每笔沿相邻色相生成过渡色，同一笔使用统一的饱和度和明度。
     @MainActor
-    static func nextRandom(angle preferredAngle: CGFloat? = nil) -> AnnotationGradient {
-        var hue1 = CGFloat.random(in: 0..<1)
-        if let prev = lastRandomHue {
-            for _ in 0..<8 {
-                let rawDiff = abs(hue1 - prev)
-                let circularDiff = min(rawDiff, 1.0 - rawDiff)
-                if circularDiff >= 0.16 { break }
-                hue1 = CGFloat.random(in: 0..<1)
-            }
-        }
-        lastRandomHue = hue1
-
+    static func nextRandom(for tool: AnnotationTool) -> AnnotationGradient {
+        let hue = lastRandomHue.map { ($0 + CGFloat.random(in: 0.16...0.84)).truncatingRemainder(dividingBy: 1) }
+            ?? CGFloat.random(in: 0..<1)
+        lastRandomHue = hue
         let direction: CGFloat = Bool.random() ? 1.0 : -1.0
-        let delta = CGFloat.random(in: 0.10...0.24) * direction
-        let useThreeStops = Int.random(in: 0..<100) < 35
-
-        func wrapHue(_ h: CGFloat) -> CGFloat {
-            let m = h.truncatingRemainder(dividingBy: 1.0)
-            return m < 0 ? m + 1.0 : m
-        }
-
-        func vividColor(hue: CGFloat) -> NSColor {
-            NSColor(
-                calibratedHue: wrapHue(hue),
-                saturation: CGFloat.random(in: 0.78...0.96),
-                brightness: CGFloat.random(in: 0.90...1.0),
+        let hueSpan = CGFloat.random(in: 0.13...0.26) * direction
+        let saturation = CGFloat.random(in: 0.78...0.94)
+        let brightness = CGFloat.random(in: 0.90...0.98)
+        let stopCount = 7
+        let stops = (0..<stopCount).map { index in
+            let progress = CGFloat(index) / CGFloat(stopCount - 1)
+            let stopHue = (hue + hueSpan * progress + 1).truncatingRemainder(dividingBy: 1)
+            return NSColor(
+                hue: stopHue,
+                saturation: saturation,
+                brightness: brightness,
                 alpha: 1.0
-            ).usingColorSpace(.sRGB) ?? .systemPurple
+            )
         }
 
-        var stops: [NSColor] = [
-            vividColor(hue: hue1),
-            vividColor(hue: hue1 + delta),
-        ]
-        if useThreeStops {
-            stops.append(vividColor(hue: hue1 + delta * 1.9))
-        }
-
-        let candidateAngles: [CGFloat] = [-90, -45, -25, 0, 25, 45]
-        let resolvedAngle = preferredAngle ?? candidateAngles.randomElement() ?? -45
-        return AnnotationGradient(colors: stops, angle: resolvedAngle)
+        let usesNormalizedBounds = tool == .rectangle || tool == .filledRectangle
+        let candidateAngles: [CGFloat] = usesNormalizedBounds ? [-135, -45, 45, 135] : [-90, -45, -25, 0, 25, 45]
+        return AnnotationGradient(
+            colors: stops,
+            angle: candidateAngles.randomElement() ?? -45,
+            usesNormalizedBounds: usesNormalizedBounds
+        )
     }
 
     // MARK: - UserDefaults Serialization
@@ -187,6 +184,7 @@ struct AnnotationGradient: Equatable {
         let colorsRGBA: [[CGFloat]]
         let locations: [CGFloat]
         let angle: CGFloat
+        let usesNormalizedBounds: Bool?
     }
 
     func toJSONData() -> Data? {
@@ -194,7 +192,12 @@ struct AnnotationGradient: Equatable {
             let c = color.usingColorSpace(.sRGB) ?? color
             return [c.redComponent, c.greenComponent, c.blueComponent, c.alphaComponent]
         }
-        return try? JSONEncoder().encode(EncodedGradient(colorsRGBA: rgba, locations: locations, angle: angle))
+        return try? JSONEncoder().encode(EncodedGradient(
+            colorsRGBA: rgba,
+            locations: locations,
+            angle: angle,
+            usesNormalizedBounds: usesNormalizedBounds ? true : nil
+        ))
     }
 
     static func fromJSONData(_ data: Data) -> AnnotationGradient? {
@@ -205,7 +208,12 @@ struct AnnotationGradient: Equatable {
             guard rgba.count >= 4 else { return .systemPurple }
             return NSColor(srgbRed: rgba[0], green: rgba[1], blue: rgba[2], alpha: rgba[3])
         }
-        return AnnotationGradient(colors: decodedColors, locations: decoded.locations, angle: decoded.angle)
+        return AnnotationGradient(
+            colors: decodedColors,
+            locations: decoded.locations,
+            angle: decoded.angle,
+            usesNormalizedBounds: decoded.usesNormalizedBounds ?? false
+        )
     }
 }
 

@@ -55,6 +55,7 @@ struct CodableAnnotation: Codable {
     var gradientColorsRGBA: [[CGFloat]]?
     var gradientLocations: [CGFloat]?
     var gradientAngle: CGFloat?
+    var gradientUsesNormalizedBounds: Bool?
 
     // Stamp
     var stampImagePNG: Data?
@@ -136,6 +137,7 @@ extension Annotation {
             c.gradientColorsRGBA = grad.colors.map { Self.encodeColor($0) }
             c.gradientLocations = grad.locations
             c.gradientAngle = grad.angle
+            c.gradientUsesNormalizedBounds = grad.usesNormalizedBounds ? true : nil
         }
 
         // Stamp
@@ -231,7 +233,8 @@ extension Annotation {
             ann.strokeGradient = AnnotationGradient(
                 colors: stopColors,
                 locations: c.gradientLocations,
-                angle: c.gradientAngle ?? -45
+                angle: c.gradientAngle ?? -45,
+                usesNormalizedBounds: c.gradientUsesNormalizedBounds ?? false
             )
         }
 

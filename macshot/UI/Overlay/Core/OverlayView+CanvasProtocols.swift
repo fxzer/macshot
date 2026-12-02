@@ -43,7 +43,7 @@ extension OverlayView: AnnotationCanvas {
             case .gradient(let grad):
                 return (grad.primaryColor.withAlphaComponent(alpha), grad)
             case .randomGradient:
-                let grad = AnnotationGradient.nextRandom()
+                let grad = AnnotationGradient.nextRandom(for: tool)
                 return (grad.primaryColor.withAlphaComponent(alpha), grad)
             }
         default:
