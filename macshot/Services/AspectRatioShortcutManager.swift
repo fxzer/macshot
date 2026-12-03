@@ -3,34 +3,6 @@ import SwiftUI
 import Combine
 import Carbon
 
-// MARK: - Conflict Alert Helper
-
-private enum ShortcutConflictAlert {
-    static func confirmReplacement(title: String, shortcut: String, existingAction: String, newAction: String) -> Bool {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = String.localizedStringWithFormat(
-            L("Shortcut conflict message"),
-            shortcut,
-            existingAction,
-            newAction
-        )
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: L("Replace"))
-        alert.addButton(withTitle: L("Cancel"))
-        return alert.runModal() == .alertFirstButtonReturn
-    }
-
-    static func showMessage(title: String, message: String) {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = message
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: L("OK"))
-        alert.runModal()
-    }
-}
-
 /// Manages aspect ratio lock shortcuts (similar to ToolShortcutManager)
 enum AspectRatioShortcutManager {
     private static let defaultsKey = "aspectRatioShortcuts"
@@ -210,49 +182,7 @@ class AspectRatioShortcutRecordingModel: ObservableObject {
             }
 
             if event.type == .leftMouseUp {
-                // Check if this was a click (not a drag) and if click is outside recording fields
-                guard let downPos = self.mouseDownPosition,
-                      let window = event.window,
-                      let contentView = window.contentView else {
-                    self.mouseDownPosition = nil
-                    return event
-                }
-
-                let upPos = event.locationInWindow
-                let distance = sqrt(pow(downPos.x - upPos.x, 2) + pow(downPos.y - upPos.y, 2))
-
-                // Only treat as click if mouse didn't move much (not a drag)
-                if distance < 5 {
-                    if let hitView = contentView.hitTest(upPos) {
-                        // Walk up the view hierarchy to check if this click is on a button
-                        var view: NSView? = hitView
-                        var isInteractiveControl = false
-
-                        while view != nil && view != contentView {
-                            let viewName = String(describing: type(of: view))
-
-                            // Check for various SwiftUI/AppKit control types
-                            if viewName.contains("Button") ||
-                               viewName.contains("NSButton") ||
-                               viewName.contains("PopUpButton") ||
-                               viewName.contains("Slider") ||
-                               viewName.contains("TextField") ||
-                               viewName.contains("Segment") ||
-                               viewName.contains("Control") {
-                                isInteractiveControl = true
-                                break
-                            }
-
-                            view = view?.superview
-                        }
-
-                        // Only cancel if clicking on non-interactive areas
-                        if !isInteractiveControl {
-                            self.stopRecording()
-                        }
-                    }
-                }
-
+                if event.shouldCancelShortcutRecording(from: self.mouseDownPosition) { self.stopRecording() }
                 self.mouseDownPosition = nil
                 return event
             }
@@ -277,6 +207,7 @@ class AspectRatioShortcutRecordingModel: ObservableObject {
         recordingRatioID = nil
         if let m = localMonitor { NSEvent.removeMonitor(m); localMonitor = nil }
         if let m = mouseMonitor { NSEvent.removeMonitor(m); mouseMonitor = nil }
+        mouseDownPosition = nil
     }
 
     deinit {
@@ -295,7 +226,9 @@ class AspectRatioShortcutRecordingModel: ObservableObject {
             return
         }
 
-        if let conflictRatio = AspectRatioShortcutManager.conflictingRatio(for: key, excluding: ratioID) {
+        let conflictRatio = AspectRatioShortcutManager.conflictingRatio(for: key, excluding: ratioID)
+        let conflictAction = ToolShortcutManager.conflictingAction(for: key)
+        if let conflictRatio {
             let shouldReplace = ShortcutConflictAlert.confirmReplacement(
                 title: L("Shortcut Conflict"),
                 shortcut: key.uppercased(),
@@ -303,10 +236,9 @@ class AspectRatioShortcutRecordingModel: ObservableObject {
                 newAction: AspectRatioPreferences.allRatios.first(where: { $0.id == ratioID })?.displayName ?? ""
             )
             guard shouldReplace else { return }
-            AspectRatioShortcutManager.setKey("", for: conflictRatio.id)
         }
 
-        if let conflictAction = ToolShortcutManager.conflictingAction(for: key) {
+        if let conflictAction {
             let shouldReplace = ShortcutConflictAlert.confirmReplacement(
                 title: L("Shortcut Conflict"),
                 shortcut: key.uppercased(),
@@ -314,9 +246,10 @@ class AspectRatioShortcutRecordingModel: ObservableObject {
                 newAction: AspectRatioPreferences.allRatios.first(where: { $0.id == ratioID })?.displayName ?? ""
             )
             guard shouldReplace else { return }
-            ToolShortcutManager.setKey("", for: conflictAction)
         }
 
+        if let conflictRatio { AspectRatioShortcutManager.setKey("", for: conflictRatio.id) }
+        if let conflictAction { ToolShortcutManager.setKey("", for: conflictAction) }
         AspectRatioShortcutManager.setKey(key, for: ratioID)
         refreshAll()
     }
