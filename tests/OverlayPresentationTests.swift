@@ -117,9 +117,8 @@ struct OverlayPresentationTests {
         view.suppressBackdropUntilCapture = false
         view.needsDisplay = true
         controller.makeKey()
-        controller.makeKey()
         precondition(!window.promoted && window.ignoresMouseEvents,
-                     "首帧绘制前接管了输入")
+                     "首帧显示提交前接管了输入")
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
         precondition(view.drewCapture && !window.ignoresMouseEvents,
                      "截图背景或输入未就绪")

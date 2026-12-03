@@ -85,7 +85,7 @@ jobs:
       - name: Run regression tests
         run: |
           set -euo pipefail
-          for suite in capture-output censor-baking overlay-backdrop region-snap text-interaction window-snap; do
+          for suite in capture-hot-paths capture-output censor-baking editor-image-transform overlay-backdrop overlay-presentation region-snap text-interaction window-snap; do
             bash "tests/test-${suite}.sh"
           done
 

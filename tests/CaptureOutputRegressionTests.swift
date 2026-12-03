@@ -12,7 +12,7 @@ enum ImageEncoder {
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
         return NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:])
     }
-    static func copyToClipboard(_ image: NSImage, intent: PasteboardWriter.WriteIntent?, completion: ((Int?) -> Void)?) {
+    static func copyToClipboard(_ image: NSImage, intent: PasteboardWriter.WriteIntent?, shouldWrite: (() -> Bool)? = nil, completion: ((Int?) -> Void)?) {
         completion?(nil)
     }
 }
@@ -59,10 +59,12 @@ struct CaptureOutputRegressionTests {
         try await testConcurrentSave(in: root.appendingPathComponent("save"))
         try await testHistoryTransactions(in: root.appendingPathComponent("history"))
         try await testPendingHistoryActions(in: root.appendingPathComponent("history-pending"))
+        try await testHistoryVersionAndBudget(in: root.appendingPathComponent("history-version"))
         try await testSharePreparation()
         try await testVisionCancellation()
         testManualSettlement()
         testStripRendering()
+        testScrollFrameSignature()
     }
 
     private static func testConcurrentSave(in directory: URL) async throws {
@@ -107,6 +109,12 @@ struct CaptureOutputRegressionTests {
                 history.entries.allSatisfy { $0.id != "missing" }
         }
         precondition(history.entries.map(\.id) == [id])
+        let oldEntry = history.entries[0]
+        let derivative = directory.appendingPathComponent("\(oldEntry.fileStem)_preview.png")
+        try fm.removeItem(at: derivative)
+        precondition(HistoryPreview.load(historyDir: directory, fileStem: oldEntry.fileStem, fileExtension: oldEntry.fileExtension) != nil)
+        precondition(fm.fileExists(atPath: derivative.path), "首次打开旧条目应补写预览")
+
 
         let changed = makeImage(width: 17, height: 9, stripes: [CGColor(gray: 0.6, alpha: 1)])
         let changedImage = NSImage(cgImage: changed, size: .zero)
@@ -114,19 +122,19 @@ struct CaptureOutputRegressionTests {
         let savedIndex = try Data(contentsOf: index)
         try fm.removeItem(at: index)
         try fm.createDirectory(at: index, withIntermediateDirectories: false)
-        history.updateEntry(id: id, compositedImage: changedImage, rawImage: nil, annotations: nil)
+        history.updateEntry(history.entry(id: id)!, compositedImage: changedImage, rawImage: nil, annotations: nil)
         try await waitUntil { history.entries.first?.pixelWidth == 31 }
         precondition(fm.fileExists(atPath: previousURL.path))
         try fm.removeItem(at: index)
         try savedIndex.write(to: index)
 
         history.updateEntry(
-            id: id, compositedImage: changedImage, rawImage: firstImage,
+            history.entry(id: id)!, compositedImage: changedImage, rawImage: firstImage,
             annotations: [Annotation(tool: .pixelate)]
         )
         try await waitUntil { history.fileURL(for: history.entries[0]) != previousURL }
         precondition(history.entries[0].pixelWidth == 17 && history.entries[0].pixelHeight == 9)
-        precondition(!history.entries[0].hasAnnotations && history.loadRawImage(for: history.entries[0]) == nil)
+        precondition(!history.entries[0].hasAnnotations && history.loadEditorContent(for: history.entries[0])?.isFlattened == true)
 
         let queued = history.add(image: firstImage)!
         history.clear()
@@ -181,9 +189,9 @@ struct CaptureOutputRegressionTests {
         precondition(NSBitmapImageRep(data: stored)?.pixelsWide == 37)
         let thumb = ScreenshotHistory.loadThumbnailInBackground(historyDir: directory, fileStem: entry.fileStem)
         precondition(thumb != nil)
-        let preview = ScreenshotHistory.loadPreviewInBackground(historyDir: directory, fileStem: entry.fileStem, fileExtension: "png")
+        let preview = HistoryPreview.load(historyDir: directory, fileStem: entry.fileStem, fileExtension: "png")
         precondition(preview != nil)
-        precondition(ScreenshotHistory.loadPreviewInBackground(
+        precondition(HistoryPreview.load(
             historyDir: directory, fileStem: entry.fileStem, fileExtension: "png"
         ) === preview)
         precondition(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("\(entry.fileStem)_raw.png").path))
@@ -196,7 +204,7 @@ struct CaptureOutputRegressionTests {
             autoreleasepool {
                 let pixels = makeImage(width: 48, height: 18, stripes: [CGColor(gray: 0.2, alpha: 1)])
                 history.updateEntry(
-                    id: id, compositedImage: NSImage(cgImage: pixels, size: .zero), rawImage: nil, annotations: nil
+                    history.entry(id: id)!, compositedImage: NSImage(cgImage: pixels, size: .zero), rawImage: nil, annotations: nil
                 )
                 stalePixels = history.pendingPNG(for: history.entries[0])?.image
             }
@@ -204,7 +212,7 @@ struct CaptureOutputRegressionTests {
             let stale = history.entries[0]
             var staleResults: [URL?] = []
             history.withFileURL(for: stale) { staleResults.append($0) }
-            history.updateEntry(id: id, compositedImage: image, rawImage: nil, annotations: nil)
+            history.updateEntry(history.entry(id: id)!, compositedImage: image, rawImage: nil, annotations: nil)
             precondition(staleResults.count == 1 && staleResults[0] == nil)
             precondition(stalePixels == nil, "被覆盖的待写任务不应继续持有旧像素")
             let latest = history.entries[0]
@@ -212,12 +220,12 @@ struct CaptureOutputRegressionTests {
             history.withFileURL(for: latest) { removedResults.append($0) }
             history.removeEntry(id: id)
             precondition(removedResults.count == 1 && removedResults[0] == nil)
-            precondition(ScreenshotHistory.cachedPreview(
+            precondition(HistoryPreview.cached(
                 historyDir: directory, fileStem: entry.fileStem, fileExtension: "png"
             ) == nil)
         }
         await withCheckedContinuation { continuation in queue.async { continuation.resume() } }
-        precondition(ScreenshotHistory.loadPreviewInBackground(
+        precondition(HistoryPreview.load(
             historyDir: directory, fileStem: entry.fileStem, fileExtension: "png"
         ) == nil, "删除历史后不应命中预览缓存")
 
@@ -231,6 +239,83 @@ struct CaptureOutputRegressionTests {
         precondition(failedResults[0] == nil && history.entries.isEmpty)
         print("历史未写盘：Quick Look 延后、拖拽 PNG 可交付、删除与失败不会打开错误版本、旧卡片小图可读、填充矩形不保留原图")
         print("历史性能：队列阻塞时覆盖立即释放旧像素，重复访问命中预览，删除时淘汰预览")
+    }
+
+    @MainActor
+    private static func testHistoryVersionAndBudget(in directory: URL) async throws {
+        let queue = DispatchQueue(label: "test.history.budget")
+        let firstPixels = makeImage(width: 80, height: 40, stripes: [CGColor(gray: 0.2, alpha: 1)])
+        let nextPixels = makeImage(width: 100, height: 40, stripes: [CGColor(gray: 0.8, alpha: 1)])
+        let first = NSImage(cgImage: firstPixels, size: .zero)
+        let next = NSImage(cgImage: nextPixels, size: .zero)
+        let budget = firstPixels.bytesPerRow * firstPixels.height + nextPixels.bytesPerRow * nextPixels.height
+        let history = ScreenshotHistory(directory: directory, persistenceQueue: queue, maxPendingBytes: budget)
+        var confirmed: HistoryEntry?
+        var old: HistoryEntry?
+        var latest: HistoryEntry?
+        do {
+            queue.suspend()
+            defer { queue.resume() }
+            let id = history.add(image: first)!
+            let initial = history.entry(id: id)!
+            old = initial
+            var refused = false
+            history.updateEntry(initial, compositedImage: next, rawImage: nil, annotations: nil) {
+                confirmed = try? $0.get()
+            }
+            let updated = history.entry(id: id)!
+            latest = updated
+            precondition(updated.pixelWidth == 100 && confirmed == nil)
+            precondition(history.loadImage(for: initial) == nil && history.loadEditorContent(for: initial) == nil)
+            history.updateEntry(initial, compositedImage: first, rawImage: nil, annotations: nil) {
+                if case .failure(.conflict) = $0 { refused = true }
+            }
+            precondition(refused && history.entry(id: id)?.fileStem == updated.fileStem)
+            precondition(history.add(image: first) != nil)
+            var full = false
+            precondition(history.add(image: first) {
+                if case .failure(.busy) = $0 { full = true }
+            } == nil)
+            precondition(full)
+        }
+        try await waitUntil { confirmed != nil }
+        let committed = confirmed!
+        precondition(committed.fileStem == latest?.fileStem && history.fileURL(for: old!) == nil)
+        let derivative = directory.appendingPathComponent("\(committed.fileStem)_preview.png")
+        precondition(FileManager.default.fileExists(atPath: derivative.path))
+        let preview = HistoryPreview.load(historyDir: directory, fileStem: committed.fileStem, fileExtension: "png")
+        precondition(preview?.size.width == 100)
+
+        // 空闲队列必须放行单张超出总预算的大图（如超长滚动截图），不能永久报 .busy。
+        let oversizedPixels = makeImage(width: 240, height: 120, stripes: [CGColor(gray: 0.5, alpha: 1)])
+        precondition(oversizedPixels.bytesPerRow * oversizedPixels.height > budget)
+        let oversized = NSImage(cgImage: oversizedPixels, size: .zero)
+        var oversizedResult: Result<HistoryEntry, ScreenshotHistory.WriteError>?
+        precondition(history.add(image: oversized) { oversizedResult = $0 } != nil,
+                     "空闲队列应允许单张超大截图进入待写队列")
+        try await waitUntil { oversizedResult != nil }
+        if case .success(let savedOversized) = oversizedResult {
+            precondition(savedOversized.pixelWidth == 240 && savedOversized.pixelHeight == 120)
+        } else {
+            preconditionFailure("空闲队列超大截图写盘应成功")
+        }
+
+        // 无标注但传入 rawImage（不可编辑路径）不得重复计费导致误拒。
+        let tightBudget = firstPixels.bytesPerRow * firstPixels.height + nextPixels.bytesPerRow * nextPixels.height
+        let nonEditableHistory = ScreenshotHistory(
+            directory: directory.appendingPathComponent("non-editable-budget"),
+            persistenceQueue: queue,
+            maxPendingBytes: tightBudget
+        )
+        do {
+            queue.suspend()
+            defer { queue.resume() }
+            precondition(nonEditableHistory.add(image: first, rawImage: first, annotations: []) != nil)
+            precondition(nonEditableHistory.add(image: next, rawImage: next, annotations: []) != nil,
+                         "空标注不会落盘 rawImage，不应把 raw 计入写入预算")
+        }
+        await withCheckedContinuation { continuation in queue.async { continuation.resume() } }
+        print("历史版本与预算：过期读写被拒绝、异步提交确认、空闲超大放行、无标注不重复计费、暂停队列限流、写盘生成预览")
     }
 
     @MainActor
@@ -352,14 +437,96 @@ struct CaptureOutputRegressionTests {
         let shifted = makeImage(width: 40, height: 20, stripes: [green, blue])
         let first = ScrollCaptureStrip.make(from: firstFrame, rows: 20, offset: 0, initial: true)!
         let second = ScrollCaptureStrip.make(from: shifted, rows: 6, offset: 10, initial: false)!
-        let result = ScrollCaptureStrip.render([first, second], size: CGSize(width: 40, height: 26), isPreview: false)!
+        let size = CGSize(width: 40, height: 26)
+        let result = ScrollCaptureStrip.render([first, second], size: size, isPreview: false)!
         let bitmap = NSBitmapImageRep(cgImage: result)
+        func stripFiles() -> Set<String> {
+            let names = try! FileManager.default.contentsOfDirectory(atPath: NSTemporaryDirectory())
+            return Set(names.filter { $0.hasPrefix("macshot_scroll_") })
+        }
+        let filesBefore = stripFiles()
+        autoreleasepool {
+            let disk = ScrollCaptureStrip.make(from: shifted, rows: 6, offset: 10, initial: false, useDisk: true)!
+            let diskResult = ScrollCaptureStrip.render([first, disk], size: size, isPreview: false)!
+            let diskBitmap = NSBitmapImageRep(cgImage: diskResult)
+            for y in 0..<diskResult.height {
+                for x in 0..<diskResult.width {
+                    precondition(bitmap.colorAt(x: x, y: y) == diskBitmap.colorAt(x: x, y: y))
+                }
+            }
+        }
+        precondition(stripFiles() == filesBefore)
         precondition(result.height == 26)
         for (y, channel) in [(3, 0), (13, 1), (24, 2)] {
             var pixel = [0, 0, 0, 0]
             bitmap.getPixel(&pixel, atX: 20, y: y)
             precondition(pixel[channel] > 245 && pixel[3] == 255, "拼接条带顺序错误，像素 \(pixel)")
         }
-        print("滚动拼接：上下顺序、末段和高度截断一致")
+
+        // offset == frame.height - 1 且 rows == frame.height 时裁剪会被截断为 frame.height，
+        // hasOverlap 必须为 false，避免将源图拉伸 1px 触发双线性重采样与 7 倍性能劣化。
+        let edgeStrip = ScrollCaptureStrip.make(from: shifted, rows: 20, offset: 19, initial: false)!
+        let edgeRendered = ScrollCaptureStrip.render([first, edgeStrip], size: CGSize(width: 40, height: 40), isPreview: false)!
+        let edgeBitmap = NSBitmapImageRep(cgImage: edgeRendered)
+        var topGreen = [0, 0, 0, 0]
+        edgeBitmap.getPixel(&topGreen, atX: 20, y: 20)
+        precondition(topGreen[1] > 245 && topGreen[0] < 10 && topGreen[2] < 10,
+                     "边界 offset=height-1 不应触发纵向重采样混合，像素 \(topGreen)")
+        print("滚动拼接：上下顺序、末段、边界 offset=height-1 与高度截断一致，磁盘条带像素一致且自动清理")
     }
+
+    private static func testScrollFrameSignature() {
+        let base = makeImage(width: 288, height: 192, stripes: [.black, .white, .black])
+        let context = CGContext(
+            data: nil, width: 288, height: 192, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        context.draw(base, in: CGRect(x: 0, y: 0, width: 288, height: 192))
+        context.setFillColor(CGColor.white)
+        context.fill(CGRect(x: 24, y: 12, width: 3, height: 16))
+        let caret = context.makeImage()!
+        let scrolled = makeImage(width: 288, height: 192, stripes: [.white, .black, .white])
+        let reference = ScrollCaptureFrameSignature(base)!
+        precondition(ScrollCaptureFrameSignature(caret)!.isStable(comparedTo: reference))
+        precondition(!ScrollCaptureFrameSignature(scrolled)!.isStable(comparedTo: reference))
+
+        // 2560×1600 稀疏文本页面仅滚动 1/2/4 px 必须识别为未停稳，避免下采样模糊导致的假停稳漏帧。
+        func renderTextPage(width: Int, height: Int, shiftY: Int, animatedPhase: Bool = false) -> CGImage {
+            let ctx = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            ctx.setFillColor(CGColor(srgbRed: 0.1, green: 0.1, blue: 0.1, alpha: 1))
+            for row in 0..<24 {
+                let y = 40 + row * 64 + shiftY
+                guard y >= 0 && y < height - 6 else { continue }
+                for col in 0..<8 {
+                    let x = 80 + col * 280 + ((row * 37 + col * 19) % 40)
+                    ctx.fill(CGRect(x: x, y: y, width: 140, height: 4))
+                }
+            }
+            if animatedPhase {
+                ctx.setFillColor(CGColor(srgbRed: 0.9, green: 0.2, blue: 0.2, alpha: 1))
+                ctx.fill(CGRect(x: width - 190, y: 20, width: 150, height: 110))
+            }
+            return ctx.makeImage()!
+        }
+
+        let sparseBase = ScrollCaptureFrameSignature(renderTextPage(width: 2560, height: 1600, shiftY: 0))!
+        for dy in [1, 2, 4] {
+            let moved = ScrollCaptureFrameSignature(renderTextPage(width: 2560, height: 1600, shiftY: dy))!
+            precondition(!moved.isStable(comparedTo: sparseBase), "稀疏 Retina 文本滚动 \(dy) px 不得误判为停稳")
+        }
+
+        // 局部角落小动图（<= 1/8 活跃分块）不应打断停稳判定。
+        let widgetPage = ScrollCaptureFrameSignature(renderTextPage(width: 1280, height: 800, shiftY: 0, animatedPhase: false))!
+        let widgetAnimated = ScrollCaptureFrameSignature(renderTextPage(width: 1280, height: 800, shiftY: 0, animatedPhase: true))!
+        precondition(widgetAnimated.isStable(comparedTo: widgetPage), "局部小动图应豁免停稳判定")
+        print("滚动停稳：容忍光标与局部小动图，精准拒绝 1/2/4 px 稀疏文本滚动与整页变化")
+    }
+
 }
