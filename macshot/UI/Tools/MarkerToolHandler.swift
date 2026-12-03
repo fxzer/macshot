@@ -419,19 +419,16 @@ final class MarkerToolHandler: AnnotationToolHandler {
     }
 
     private func appendPoint(_ point: NSPoint, to annotation: Annotation) {
-        var points = annotation.points ?? []
-        guard let lastPoint = points.last else {
+        guard let lastPoint = annotation.points?.last, let count = annotation.points?.count else {
             annotation.points = [point]
             return
         }
-
         let minimumSpacing = min(max(annotation.strokeWidth * 0.08, 0.75), 2.0)
         if hypot(lastPoint.x - point.x, lastPoint.y - point.y) >= minimumSpacing {
-            points.append(point)
+            annotation.points?.append(point)
         } else {
-            points[points.count - 1] = point
+            annotation.points?[count - 1] = point
         }
-        annotation.points = points
     }
 
     private func recordSnapOCRElapsedIfNeeded() {

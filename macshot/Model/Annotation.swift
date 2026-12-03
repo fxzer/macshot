@@ -160,15 +160,22 @@ enum ArrowStyle: Int, CaseIterable {
 
 class Annotation {
     let tool: AnnotationTool
-    var startPoint: NSPoint
-    var endPoint: NSPoint
+    private var cachedBoundingRect: NSRect?
+    var startPoint: NSPoint {
+        didSet { cachedBoundingRect = nil }
+    }
+    var endPoint: NSPoint {
+        didSet { cachedBoundingRect = nil }
+    }
     var color: NSColor
     var strokeWidth: CGFloat
     var text: String?
     var attributedText: NSAttributedString?  // rich text (overrides text + style flags)
     var number: Int?
     var numberFormat: NumberFormat = .decimal
-    var points: [NSPoint]?
+    var points: [NSPoint]? {
+        didSet { cachedBoundingRect = nil }
+    }
     var pressures: [CGFloat]?  // per-point pressure (parallel to points), nil = uniform width
     var sourceImage: NSImage?    // for pixelate: temporary reference during drawing (cleared after bake)
     var sourceImageBounds: NSRect = .zero  // the bounds the image was drawn into
@@ -196,10 +203,14 @@ class Annotation {
         }
     }
     @available(*, deprecated, message: "Use anchorPoints instead for multi-anchor lines/arrows")
-    var controlPoint: NSPoint? = nil  // optional bend point for line/arrow (legacy single bend)
+    var controlPoint: NSPoint? = nil {
+        didSet { cachedBoundingRect = nil }
+    }
     /// Ordered waypoints for multi-anchor lines/arrows: [start, anchor1, anchor2, ..., end].
     /// When set, overrides startPoint/endPoint/controlPoint for rendering.
-    var anchorPoints: [NSPoint]?
+    var anchorPoints: [NSPoint]? {
+        didSet { cachedBoundingRect = nil }
+    }
 
     /// Returns the full ordered path: anchorPoints if set, otherwise [start, end].
     /// Legacy controlPoint is intentionally excluded so old single-bend lines/arrows
@@ -394,6 +405,7 @@ class Annotation {
     }
 
     var boundingRect: NSRect {
+        if let cachedBoundingRect { return cachedBoundingRect }
         var minX = min(startPoint.x, endPoint.x)
         var minY = min(startPoint.y, endPoint.y)
         var maxX = max(startPoint.x, endPoint.x)
@@ -416,8 +428,12 @@ class Annotation {
             minX = min(minX, cp.x); minY = min(minY, cp.y)
             maxX = max(maxX, cp.x); maxY = max(maxY, cp.y)
         }
-        return NSRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+        let rect = NSRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+        cachedBoundingRect = rect
+        return rect
     }
+
+    var isCensorMask: Bool { tool == .pixelate || tool == .blur }
 
     /// Whether this annotation type can be moved
     var isMovable: Bool {
@@ -447,20 +463,10 @@ class Annotation {
             guard let points = points, !points.isEmpty else { return false }
             let strokeRadius = strokeWidth / 2
             let effectiveThreshold = max(threshold, strokeRadius)
-            // Bounding box early exit: compute extent of all points and check containment
-            // before doing per-point hypot (sqrt) checks. Most hit tests are "miss" hits
-            // (clicking empty space), so this avoids iterating all points with hypot.
-            var minX = points[0].x, minY = points[0].y
-            var maxX = points[0].x, maxY = points[0].y
-            for p in points {
-                minX = min(minX, p.x); minY = min(minY, p.y)
-                maxX = max(maxX, p.x); maxY = max(maxY, p.y)
+            // 外部位置直接跳过，命中的候选仍按原有采样点与命中距离精确检查。
+            guard boundingRect.insetBy(dx: -effectiveThreshold, dy: -effectiveThreshold).contains(point) else {
+                return false
             }
-            guard NSRect(x: minX, y: minY,
-                         width: maxX - minX,
-                         height: maxY - minY)
-                .insetBy(dx: -effectiveThreshold, dy: -effectiveThreshold)
-                .contains(point) else { return false }
             for p in points {
                 if hypot(p.x - point.x, p.y - point.y) < effectiveThreshold { return true }
             }

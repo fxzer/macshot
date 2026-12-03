@@ -15,7 +15,7 @@ extension Annotation {
                 layerPadding: width + 8,
                 alpha: alpha
             ) {
-                drawFreeformGeometry(points: points, width: width, ctx: ctx, preserveSolidAlpha: false)
+                drawFreeformGeometry(points: points, width: width, ctx: ctx)
             }
             return
         }
@@ -26,7 +26,7 @@ extension Annotation {
         let solidColor = color.withAlphaComponent(1.0)
         solidColor.setFill()
         solidColor.setStroke()
-        drawFreeformGeometry(points: points, width: width, ctx: ctx, preserveSolidAlpha: true)
+        drawFreeformGeometry(points: points, width: width, ctx: ctx)
         ctx.endTransparencyLayer()
         ctx.setAlpha(1.0)
     }
@@ -34,8 +34,7 @@ extension Annotation {
     private func drawFreeformGeometry(
         points: [NSPoint],
         width: CGFloat,
-        ctx: CGContext,
-        preserveSolidAlpha: Bool
+        ctx: CGContext
     ) {
         // Single point: draw a filled circle (dot)
         if points.count == 1 {
@@ -87,31 +86,30 @@ extension Annotation {
                 return max(width * mapped, 0.5)
             }
 
-            for i in 0..<points.count {
+            var previousRadius: CGFloat = 0
+            for i in points.indices {
                 let r = pressureWidth(pressures[i]) / 2
                 ctx.fillEllipse(in: CGRect(x: points[i].x - r, y: points[i].y - r, width: r * 2, height: r * 2))
 
                 if i > 0 {
                     let p0 = points[i - 1]
                     let p1 = points[i]
-                    let r0 = pressureWidth(pressures[i - 1]) / 2
-                    let r1 = pressureWidth(pressures[i]) / 2
-
                     let dx = p1.x - p0.x
                     let dy = p1.y - p0.y
                     let len = hypot(dx, dy)
-                    guard len > 0.1 else { continue }
-                    let nx = -dy / len
-                    let ny = dx / len
-
-                    let quad = NSBezierPath()
-                    quad.move(to: NSPoint(x: p0.x + nx * r0, y: p0.y + ny * r0))
-                    quad.line(to: NSPoint(x: p1.x + nx * r1, y: p1.y + ny * r1))
-                    quad.line(to: NSPoint(x: p1.x - nx * r1, y: p1.y - ny * r1))
-                    quad.line(to: NSPoint(x: p0.x - nx * r0, y: p0.y - ny * r0))
-                    quad.close()
-                    quad.fill()
+                    if len > 0.1 {
+                        let nx = -dy / len
+                        let ny = dx / len
+                        ctx.beginPath()
+                        ctx.move(to: CGPoint(x: p0.x + nx * previousRadius, y: p0.y + ny * previousRadius))
+                        ctx.addLine(to: CGPoint(x: p1.x + nx * r, y: p1.y + ny * r))
+                        ctx.addLine(to: CGPoint(x: p1.x - nx * r, y: p1.y - ny * r))
+                        ctx.addLine(to: CGPoint(x: p0.x - nx * previousRadius, y: p0.y - ny * previousRadius))
+                        ctx.closePath()
+                        ctx.fillPath()
+                    }
                 }
+                previousRadius = r
             }
             return
         }

@@ -41,7 +41,7 @@ struct AnnotationGradient: Equatable {
     }
 
     func withAngle(_ newAngle: CGFloat) -> AnnotationGradient {
-        AnnotationGradient(colors: colors, locations: locations, angle: newAngle)
+        AnnotationGradient(colors: colors, locations: locations, angle: newAngle, usesNormalizedBounds: usesNormalizedBounds)
     }
 
     func makeCGGradient(colorSpace: CGColorSpace? = nil) -> CGGradient? {

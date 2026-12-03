@@ -12,17 +12,17 @@ extension OverlayView {
         drawWindowSnapHighlight()
         drawRegionSnapHighlight()
 
-        if !suppressBackdropUntilCapture, state == .idle {
-            drawIdleHelperText()
-        } else if !suppressBackdropUntilCapture, state == .selecting {
-            drawSelectingHelperText()
-        }
-
         drawRemoteSelectionIfNeeded(in: context)
         drawActiveSelectionIfNeeded(in: context)
 
         if colorWheel.isVisible {
             colorWheel.draw(currentColor: currentColor)
+        }
+
+        if !suppressBackdropUntilCapture, state == .idle {
+            drawIdleHelperText()
+        } else if !suppressBackdropUntilCapture, state == .selecting {
+            drawSelectingHelperText()
         }
 
         drawOverlayErrorIfNeeded()
@@ -146,32 +146,23 @@ extension OverlayView {
             hasCanvasGraphicsState = true
         }
 
-        if !editorDrawnFromCache {
-            if !annotations.isEmpty && !isEditorMode {
-                if (isDraggingAnnotation || isResizingAnnotation || isRotatingAnnotation
-                    || isScrollAdjustingProperty),
-                    let staticLayer = cachedAnnotationLayerExcludingSelected
-                {
-                    beginCanvasGraphicsStateIfNeeded()
-                    staticLayer.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1.0)
-                    for annotation in selectedAnnotations {
-                        annotation.draw(in: context)
-                    }
-                } else {
-                    let layer = annotationLayerImage()
-                    beginCanvasGraphicsStateIfNeeded()
-                    layer.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1.0)
-                }
-            } else if !annotations.isEmpty {
-                let excluded: Set<ObjectIdentifier> = (isDraggingAnnotation || isResizingAnnotation)
-                    ? Set(selectedAnnotations.map { ObjectIdentifier($0) })
-                    : []
-                ensureCensorAndLoupeAnnotationsBaked(excluding: excluded)
-                beginCanvasGraphicsStateIfNeeded()
-                drawAnnotationListLive(annotations, in: context)
-            }
-        } else {
+        if editorDrawnFromCache {
             beginCanvasGraphicsStateIfNeeded()
+        } else if !annotations.isEmpty {
+            let isInteracting = isDraggingAnnotation || isResizingAnnotation || isRotatingAnnotation || isScrollAdjustingProperty
+            beginCanvasGraphicsStateIfNeeded()
+            if isInteracting || isEditorMode {
+                let excluded = isInteracting ? Set(selectedAnnotations.map(ObjectIdentifier.init)) : []
+                if !isEditorMode, isInteracting, let staticLayer = cachedAnnotationLayerExcludingSelected {
+                    staticLayer.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1.0)
+                    drawAnnotationListLive(annotations.filter { excluded.contains(ObjectIdentifier($0)) }, in: context)
+                } else {
+                    ensureCensorAndLoupeAnnotationsBaked(excluding: excluded)
+                    drawAnnotationListLive(annotations, in: context)
+                }
+            } else {
+                annotationLayerImage().draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1.0)
+            }
         }
 
         if currentAnnotation != nil || autoMeasurePreview != nil {

@@ -208,7 +208,8 @@ extension OverlayView {
         let bgWidth = maxWidth + bgPadding * 2
         let bgHeight = totalHeight + bgPadding * 2
 
-        // 避让逻辑：若光标或当前高亮框靠近左下角提示面板，自动迁移到右下角，避免遮挡目标卡片。
+        // 避让逻辑：仅当光标或 Option 区域识别卡片靠近左下角时自动迁移到右下角，
+        // 不把整屏/大窗口吸附框算作遮挡，且始终保持 100% 清晰度（不再压低透明度）。
         let leftRect = NSRect(x: margin, y: margin, width: bgWidth, height: bgHeight)
         let rightX = max(margin, bounds.maxX - bgWidth - margin)
         let rightRect = NSRect(x: rightX, y: margin, width: bgWidth, height: bgHeight)
@@ -216,9 +217,7 @@ extension OverlayView {
         let viewCursor: NSPoint? = window.map {
             convert($0.mouseLocationOutsideOfEventStream, from: nil)
         }
-        let activeHighlightRect: NSRect? = canHoverRegionSnap
-            ? hoveredRegionRect
-            : (canHoverWindowSnap ? hoveredWindowRect : nil)
+        let activeHighlightRect: NSRect? = canHoverRegionSnap ? hoveredRegionRect : nil
 
         func blocksPanel(_ panelRect: NSRect) -> Bool {
             let safeZone = panelRect.insetBy(dx: -24, dy: -24)
@@ -238,12 +237,6 @@ extension OverlayView {
         let bgX = leftBlocked && !rightBlocked ? rightX : margin
         let bgY = margin
         let bgRect = NSRect(x: bgX, y: bgY, width: bgWidth, height: bgHeight)
-
-        // 若左右两角都被当前选区或光标压住，压低面板透明度防止干扰视线。
-        let panelAlpha: CGFloat = (leftBlocked && rightBlocked) ? 0.22 : 1.0
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current?.cgContext.setAlpha(panelAlpha)
-        defer { NSGraphicsContext.restoreGraphicsState() }
 
         // Draw background
         NSColor.black.withAlphaComponent(0.6).setFill()

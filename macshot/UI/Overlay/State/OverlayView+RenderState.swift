@@ -217,11 +217,11 @@ extension OverlayView {
         forExport: Bool = false, stitchedCanvasBounds: NSRect? = nil
     ) {
         for annotation in annotations {
-            if annotation.tool != .pixelate && annotation.tool != .blur {
+            if !annotation.isCensorMask {
                 annotation.draw(in: context, forExport: forExport)
             }
         }
-        for annotation in annotations where annotation.tool == .pixelate || annotation.tool == .blur {
+        for annotation in annotations where annotation.isCensorMask {
             if let stitchedCanvasBounds, !captureDrawRect.contains(annotation.boundingRect) {
                 let copy = annotation.clone()
                 copy.rebakeCensor(from: context.cgContext.makeImage(), canvasBounds: stitchedCanvasBounds)

@@ -110,8 +110,12 @@ class OverlayView: NSView {
             if showToolbars { scheduleDeferredToolbarRebuild() }
         }
     }
+    private(set) var documentRevision: UInt64 = 0
+    func markDocumentEdited() { documentRevision &+= 1 }
+
     var undoStack: [UndoEntry] = [] {
         didSet {
+            markDocumentEdited()
             // Enforce depth limit: evict oldest entries and release their large image assets.
             if undoStack.count > maxUndoCount {
                 let overCount = undoStack.count - maxUndoCount
@@ -315,8 +319,11 @@ class OverlayView: NSView {
         evictAnnotationCachesIfNeeded()
     }
 
-    func buildInteractionAnnotationLayer(excluding excluded: Set<ObjectIdentifier>) -> NSImage {
+    func buildInteractionAnnotationLayer(excluding excluded: Set<ObjectIdentifier>) -> NSImage? {
         setCachedAnnotationLayer(nil)
+        let ordered = annotations.filter { !$0.isCensorMask } + annotations.filter(\.isCensorMask)
+        // 只有位于最上方的一组可以从位图中抽出。其余情况必须按原顺序实时绘制。
+        guard ordered.suffix(excluded.count).allSatisfy({ excluded.contains(ObjectIdentifier($0)) }) else { return nil }
         return buildAnnotationLayer(excluding: excluded)
     }
 
