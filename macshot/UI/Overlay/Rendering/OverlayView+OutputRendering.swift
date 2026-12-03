@@ -142,13 +142,11 @@ extension OverlayView {
             metadata: "includeAnnotations=\(includeAnnotations) selectionRect=\(NSStringFromRect(selectionRect))"
         )
 
-        let scale: CGFloat
-        if let screenshot = screenshotImage,
-            let cg = screenshot.cgImage(forProposedRect: nil, context: nil, hints: nil)
-        {
-            scale = CGFloat(cg.width) / screenshot.size.width
+        let sourcePixels = screenshotImage?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        let scale = if let sourcePixels, let screenshot = screenshotImage, screenshot.size.width > 0 {
+            CGFloat(sourcePixels.width) / screenshot.size.width
         } else {
-            scale = window?.backingScaleFactor ?? 2.0
+            window?.backingScaleFactor ?? 2.0
         }
 
         let snappedRect = NSRect(
@@ -165,9 +163,16 @@ extension OverlayView {
             return nil
         }
 
-        let cs = ImageRasterizer.safeRGBOutputColorSpace(
-            for: screenshotImage?.cgImage(forProposedRect: nil, context: nil, hints: nil)?.colorSpace
-        )
+        let cs = ImageRasterizer.safeRGBOutputColorSpace(for: sourcePixels?.colorSpace)
+        if (!includeAnnotations || annotations.isEmpty),
+           let screenshot = screenshotImage, let sourcePixels,
+           CaptureRegionPixels.canReuseFullImage(
+               screenshot, cgImage: sourcePixels, drawRect: captureDrawRect, selection: snappedRect,
+               pixelSize: CGSize(width: pixelW, height: pixelH), colorSpace: cs
+           ) {
+            memory.finish("reused native frame")
+            return screenshot
+        }
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
         guard
             let cgCtx = CGContext(

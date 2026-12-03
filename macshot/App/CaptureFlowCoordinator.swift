@@ -63,14 +63,20 @@ final class CaptureFlowCoordinator {
         guard !isCapturing else { return }
         CaptureDiagnostics.log("[macshot-perf][hotkey] received area shortcut during menu tracking")
         let screen = menuScreen ?? currentCaptureTargetScreen()
+        let requestID = nextCaptureRequestID(reason: "tracked menu snapshot")
         let finish: @MainActor @Sendable (CGImage?) -> Void = { [weak self, weak menu] image in
+            guard let self, !self.isCapturing, self.captureRequestID == requestID else { return }
             let capture = screen.flatMap { screen in
                 image.map { ScreenCapture(screen: screen, asset: ScreenCaptureManager.makeAsset(screen: screen, image: $0)) }
             }
             CaptureDiagnostics.log("[macshot-perf][capture] tracked menu snapshot available=\(capture != nil)")
             menu?.cancelTrackingWithoutAnimation()
             DispatchQueue.main.async { [weak self] in
-                self?.beginCapture(intent: .area, triggerOrigin: triggerOrigin, preparedCapture: capture)
+                guard let self, !self.isCapturing, self.captureRequestID == requestID else { return }
+                let prepared = capture.flatMap { shot in
+                    NSScreen.screens.contains(shot.screen) ? shot : nil
+                }
+                self.beginCapture(intent: .area, triggerOrigin: triggerOrigin, preparedCapture: prepared)
             }
         }
         guard UserDefaults.standard.integer(forKey: DefaultsKey.captureDelaySeconds) == 0,
@@ -148,6 +154,7 @@ final class CaptureFlowCoordinator {
             makePrimaryOverlayKey()
             return
         }
+        captureRequestID &+= 1
         isCapturing = true
         activeCaptureIntent = intent
         var perf = PerfMonitor(label: "capture")
@@ -550,43 +557,20 @@ final class CaptureFlowCoordinator {
             return
         }
         let requestID = nextCaptureRequestID(reason: "live capture on \(targetScreen.localizedName)")
-        let placeholderController =
-            (activeCaptureIntent?.prefersImmediateOverlayPresentation == true)
-            ? showImmediateOverlay(on: targetScreen, t0: t0)
-            : nil
-        let placeholderExcludeIDs: [CGWindowID]
-        if let placeholderController {
-            let windowNumber = placeholderController.windowNumber
-            placeholderExcludeIDs = windowNumber == CGWindowID.max ? [] : [windowNumber]
-        } else {
-            placeholderExcludeIDs = []
-        }
-        // The immediate placeholder overlay must be a required exclusion. If it is only
-        // best-effort, a stale SCShareableContent cache can miss the just-created overlay
-        // window and ScreenCaptureKit will occasionally capture the dimming mask itself.
-        let effectiveExcludeIDs = Array(Set(excludeIDs + placeholderExcludeIDs))
-
+        let preparesOverlay = activeCaptureIntent?.preparesOverlayDuringCapture == true
         armCaptureWatchdog(requestID: requestID)
         CaptureDiagnostics.log(
-            "[macshot-perf][capture] captureScreen BEGIN screen=\(targetScreen.localizedName) excludes=\(effectiveExcludeIDs.count)"
+            "[macshot-perf][capture] captureScreen BEGIN screen=\(targetScreen.localizedName) excludes=\(excludeIDs.count)"
         )
-        memory.step(
-            "captureScreen begin",
-            metadata: "requiredExcluded=\(effectiveExcludeIDs.count) placeholderExcluded=\(placeholderExcludeIDs.count)"
-        )
+        memory.step("captureScreen begin", metadata: "excluded=\(excludeIDs.count)")
         ScreenCaptureManager.captureScreen(
-            targetScreen,
-            excludingWindowNumbers: effectiveExcludeIDs
-        ) { [weak self, weak placeholderController] capture in
+            targetScreen, excludingWindowNumbers: excludeIDs, prefersWindowList: preparesOverlay
+        ) { [weak self] capture in
             guard let self else { return }
             guard requestID == self.captureRequestID, self.isCapturing else {
                 CaptureDiagnostics.log(
                     "[macshot-debug][overlay] stale live capture callback requestID=\(requestID) current=\(self.captureRequestID) isCapturing=\(self.isCapturing)"
                 )
-                if let placeholderController,
-                   !self.overlayControllersStorage.contains(where: { $0 === placeholderController }) {
-                    placeholderController.dismiss()
-                }
                 self.dismissStrayOverlayWindows(reason: "live capture stale callback")
                 return
             }
@@ -599,6 +583,7 @@ final class CaptureFlowCoordinator {
                 metadata: "captureAvailable=\(capture != nil)"
             )
             ScreenCaptureManager.setCaptureInProgress(false)
+            let placeholderController = preparesOverlay ? self.overlayControllersStorage.first : nil
 
             guard let capture else {
                 self.captureWatchdog.cancel()
@@ -616,9 +601,9 @@ final class CaptureFlowCoordinator {
                 return
             }
 
-            if let placeholderController,
-               self.overlayControllersStorage.contains(where: { $0 === placeholderController }) {
+            if let placeholderController {
                 placeholderController.applyCapture(capture)
+                placeholderController.showOverlay(acceptInputIfReady: false)
                 CaptureDiagnostics.log(
                     "[macshot-perf][overlay] PLACEHOLDER CAPTURE APPLIED total=\(String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - t0) * 1000))ms screen=\(capture.screen.localizedName)"
                 )
@@ -641,30 +626,30 @@ final class CaptureFlowCoordinator {
             )
             self.showOverlays(for: [capture], t0: t0)
         }
+        if preparesOverlay {
+            prepareCaptureOverlay(on: targetScreen, t0: t0)
+        }
     }
 
-    private func showImmediateOverlay(on screen: NSScreen, t0: CFAbsoluteTime) -> OverlayWindowController {
+    private func prepareCaptureOverlay(on screen: NSScreen, t0: CFAbsoluteTime) {
         var perf = PerfMonitor(label: "overlay-immediate")
-        var memory = MemoryDiagnostics.makeScope("CaptureFlow.showImmediateOverlay", metadata: "screen=\(screen.localizedName)")
+        var memory = MemoryDiagnostics.makeScope("CaptureFlow.prepareCaptureOverlay", metadata: "screen=\(screen.localizedName)")
         let captureIntent = activeCaptureIntent
 
         stopOverlayMouseScreenTracking()
-        dismissStrayOverlayWindows(reason: "showImmediateOverlay preflight")
+        dismissStrayOverlayWindows(reason: "prepareCaptureOverlay preflight")
 
         let controller = OverlayWindowController(screen: screen)
         controller.overlayView?.suppressBackdropUntilCapture = true
         configureController(controller, screenName: screen.localizedName, t0: t0)
-        // 占位 overlay 必须在呈现前就设置鼠标穿透（ignoresMouseEvents = true）：
-        // 若以默认拦截鼠标状态呈现，目标应用（浏览器/Electron 等）会立即收到 mouseleave、
-        // 导致 tooltip / hover-only 元素在截图瞬间消失。截图就绪后 applyCapture 会恢复交互。
+        // 取图时保持窗口未排序，菜单和悬停内容继续留在原应用中。
         controller.overlayWindow?.ignoresMouseEvents = true
-        controller.showOverlay(acceptInputIfReady: false)
         perf.step("controller screen=\(screen.localizedName)")
         memory.step("controller ready", metadata: "overlayCountBeforeAppend=\(overlayControllersStorage.count)")
         overlayControllersStorage.append(controller)
         perf.finish()
         memory.finish("controller appended", metadata: "overlayCount=\(overlayControllersStorage.count)")
-        logOverlayWindowState("showImmediateOverlay appended")
+        logOverlayWindowState("prepared capture overlay")
 
         installOverlayEscMonitor()
 
@@ -672,7 +657,6 @@ final class CaptureFlowCoordinator {
             restoreLastSelectionIfNeeded(controllers: [controller])
         }
         applyInitialOverlayStateIfNeeded(to: controller, captureScreen: screen, captureIntent: captureIntent)
-        return controller
     }
 
     private func showOverlays(

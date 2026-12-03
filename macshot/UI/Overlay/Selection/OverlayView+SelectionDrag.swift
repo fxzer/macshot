@@ -42,6 +42,8 @@ extension OverlayView {
     }
 
     func updateSelectionRectForCurrentSelectionDrag(to point: NSPoint, shiftHeld: Bool) {
+        let oldSelection = selectionRect
+        let hadSnapGuides = selectionSizeSnapActive
         if spaceRepositioning {
             let dx = point.x - spaceRepositionLast.x
             let dy = point.y - spaceRepositionLast.y
@@ -114,7 +116,12 @@ extension OverlayView {
 
         let x = selectionStart.x < point.x ? selectionStart.x : selectionStart.x - w
         let y = selectionStart.y < point.y ? selectionStart.y : selectionStart.y - h
-        selectionRect = NSRect(x: x, y: y, width: w, height: h)
+        let updatedSelection = NSRect(x: x, y: y, width: w, height: h)
+        guard updatedSelection != oldSelection || hadSnapGuides || selectionSizeSnapActive else {
+            updateMagnifierIfNeeded()
+            return
+        }
+        selectionRect = updatedSelection
         if selectionSizeSnapActive {
             updateSelectionSizeSnapGuidesForSelectionDrag(
                 rect: selectionRect,

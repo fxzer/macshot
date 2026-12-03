@@ -48,7 +48,7 @@ enum CaptureIntent: Equatable {
         return ocrOutput == nil && !appliesFullScreenSelection
     }
 
-    var prefersImmediateOverlayPresentation: Bool {
+    var preparesOverlayDuringCapture: Bool {
         switch self {
         case .area, .ocr, .silentOCR:
             return true

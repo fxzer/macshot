@@ -381,18 +381,17 @@ class ScreenCaptureManager {
         _ screen: NSScreen,
         excludingWindowNumbers: [CGWindowID] = [],
         bestEffortExcludingWindowNumbers: [CGWindowID] = [],
+        prefersWindowList: Bool = false,
         completion: @escaping (ScreenCapture?) -> Void
     ) {
+        let taskT0 = CFAbsoluteTimeGetCurrent()
+        let allExcluded = Set(excludingWindowNumbers + bestEffortExcludingWindowNumbers)
+        let displayID = screenDisplayID(for: screen)
+        let primaryCapture = displayID.map {
+            WindowListDisplaySnapshot.startDisplayCapture($0, excludingWindowIDs: allExcluded, prefersWindowList: prefersWindowList)
+        }
         Task {
-            let taskT0 = CFAbsoluteTimeGetCurrent()
-            let allExcluded = Set(excludingWindowNumbers + bestEffortExcludingWindowNumbers)
-
-            // 1. 优先使用 CoreGraphics 显存直接快照（Snapzy 同款原生通道）：
-            // 直接从物理 Framebuffer 提取完成渲染的帧，100% 完整保留所有原生窗口阴影、
-            // 亚像素文字抗锯齿与激活状态，耗时仅 5~15ms，彻底避免 ScreenCaptureKit
-            // 在多层合成时丢弃弹出窗口阴影的系统级缺陷。
-            if let displayID = screenDisplayID(for: screen),
-               let cgImage = await WindowListDisplaySnapshot.captureDisplayInBackground(displayID, excludingWindowIDs: allExcluded) {
+            if let displayID, let cgImage = await primaryCapture?.value {
                 let capture = ScreenCapture(
                     screen: screen,
                     asset: makeAsset(screen: screen, image: cgImage)

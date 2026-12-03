@@ -31,27 +31,36 @@ enum WindowListDisplaySnapshot {
         _ displayID: CGDirectDisplayID,
         excludingWindowIDs: Set<CGWindowID> = []
     ) async -> CGImage? {
-        await Task.detached(priority: .userInitiated) {
+        await startDisplayCapture(displayID, excludingWindowIDs: excludingWindowIDs).value
+    }
+
+    /// 先把取图交给工作线程，调用方可同时在主线程准备尚未显示的界面。
+    nonisolated static func startDisplayCapture(
+        _ displayID: CGDirectDisplayID,
+        excludingWindowIDs: Set<CGWindowID>,
+        prefersWindowList: Bool = false
+    ) -> Task<CGImage?, Never> {
+        Task.detached(priority: .userInitiated) {
             dispatchPrecondition(condition: .notOnQueue(.main))
             return autoreleasepool {
-                captureDisplay(displayID, excludingWindowIDs: excludingWindowIDs)
+                captureDisplay(displayID, excludingWindowIDs: excludingWindowIDs, prefersWindowList: prefersWindowList)
             }
-        }.value
+        }
     }
 
     /// Capture display using CoreGraphics with window shadows preserved.
     /// Falls back to nil if CG symbols are unavailable, letting caller fallback to ScreenCaptureKit.
     nonisolated static func captureDisplay(
         _ displayID: CGDirectDisplayID,
-        excludingWindowIDs: Set<CGWindowID> = []
+        excludingWindowIDs: Set<CGWindowID> = [],
+        prefersWindowList: Bool = false
     ) -> CGImage? {
         let bounds = CGDisplayBounds(displayID)
         let excluded = excludingWindowIDs.filter { $0 != 0 && $0 != CGWindowID.max }
 
-        if excluded.isEmpty {
-            if let fn = cgDisplayCreateImage, let img = fn(displayID)?.takeRetainedValue() {
-                return img
-            }
+        if excluded.isEmpty, !prefersWindowList,
+           let fn = cgDisplayCreateImage, let img = fn(displayID)?.takeRetainedValue() {
+            return img
         }
 
         // When windows need to be excluded (e.g. macshot overlays / pins),
