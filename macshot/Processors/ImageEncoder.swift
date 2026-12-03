@@ -375,7 +375,8 @@ enum ImageEncoder {
     /// entries get the "Image (WxH)" preview. Finder pastes raw image data by
     /// creating a file anyway, so the URL is not needed for that either.
     static func copyToClipboard(
-        _ image: NSImage, intent: PasteboardWriter.WriteIntent? = nil, completion: ((Int?) -> Void)? = nil
+        _ image: NSImage, intent: PasteboardWriter.WriteIntent? = nil,
+        shouldWrite: (() -> Bool)? = nil, completion: ((Int?) -> Void)? = nil
     ) {
         let intent = intent ?? PasteboardWriter.beginWrite()
 
@@ -386,6 +387,7 @@ enum ImageEncoder {
         DispatchQueue.global(qos: .userInitiated).async {
             let pngData = encodePNG(image)
             DispatchQueue.main.async {
+                guard shouldWrite?() != false else { completion?(nil); return }
                 let changeCount = pngData.flatMap { PasteboardWriter.writeImage($0, ifCurrent: intent) }
                 completion?(changeCount)
             }

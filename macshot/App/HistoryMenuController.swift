@@ -37,7 +37,7 @@ final class HistoryMenuController: NSObject, NSMenuDelegate {
             let title = "\(entry.pixelWidth) \u{00D7} \(entry.pixelHeight)  —  \(entry.timeAgoString)"
             let item = NSMenuItem(title: title, action: #selector(copyHistoryEntry(_:)), keyEquivalent: "")
             item.target = self
-            item.representedObject = entry.id
+            item.representedObject = entry
             item.image = ScreenshotHistory.shared.loadThumbnail(for: entry)
             menu.addItem(item)
         }
@@ -62,8 +62,8 @@ final class HistoryMenuController: NSObject, NSMenuDelegate {
     }
 
     @objc private func copyHistoryEntry(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        ScreenshotHistory.shared.copyEntry(id: id) { changeCount in
+        guard let entry = sender.representedObject as? HistoryEntry else { return }
+        ScreenshotHistory.shared.copyEntry(entry) { changeCount in
             if changeCount == nil { NSSound.beep() }
         }
     }

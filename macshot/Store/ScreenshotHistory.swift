@@ -1,82 +1,55 @@
 import Cocoa
 import UniformTypeIdentifiers
 
-struct HistoryEntry {
-    let id: String           // UUID filename (without extension)
-    let fileExtension: String // "png" or "jpg"
-    let fileStem: String
-    let timestamp: Date
-    let pixelWidth: Int
-    let pixelHeight: Int
-    var hasAnnotations: Bool = false  // true if editable annotations are saved alongside
-    var thumbnail: NSImage?  // lazily cached, tiny
-
-    private static let dateFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "MMM d, HH:mm"
-        return f
-    }()
-
-    var timeAgoString: String {
-        let seconds = Int(-timestamp.timeIntervalSinceNow)
-        if seconds < 5 { return L("just now") }
-        if seconds < 60 { return String(format: L("%ds ago"), seconds) }
-        let minutes = seconds / 60
-        if minutes < 60 { return String(format: L("%dm ago"), minutes) }
-        let hours = minutes / 60
-        if hours < 24 { return String(format: L("%dh ago"), hours) }
-        return Self.dateFormatter.string(from: timestamp)
-    }
-}
-
 @MainActor
 final class ScreenshotHistory {
     static let shared = ScreenshotHistory()
+    static let didChangeNotification = Notification.Name("macshot.screenshotHistory.didChange")
 
     nonisolated let historyDir: URL
     private let indexFile: URL
     private let persistenceQueue: DispatchQueue
+    private let writeBudget: HistoryWriteBudget
     private var fileWaiters: [String: [(URL?) -> Void]] = [:]
 
-    private(set) var entries: [HistoryEntry] = []
+    var onAutomaticWriteFailure: ((WriteError) -> Void)?
+    private var pendingChangeNotification = false
+    private(set) var entries: [HistoryEntry] = [] {
+        didSet {
+            guard !pendingChangeNotification else { return }
+            pendingChangeNotification = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.pendingChangeNotification = false
+                NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+            }
+        }
+    }
     private var committed: [String: HistoryEntry] = [:]
     private var pending: [String: PendingCapture] = [:]
     private let thumbnails = NSCache<NSString, NSImage>()
 
-    private struct IndexEntry: Codable {
-        let id: String
-        let fileExtension: String
-        let fileStem: String?
-        let timestamp: Date
-        let pixelWidth: Int
-        let pixelHeight: Int
-        let hasAnnotations: Bool?
+    enum WriteError: Error {
+        case disabled, busy, conflict, failed
 
-        init(_ entry: HistoryEntry) {
-            id = entry.id
-            fileExtension = entry.fileExtension
-            fileStem = entry.fileStem
-            timestamp = entry.timestamp
-            pixelWidth = entry.pixelWidth
-            pixelHeight = entry.pixelHeight
-            hasAnnotations = entry.hasAnnotations ? true : nil
-        }
-
-        var entry: HistoryEntry {
-            HistoryEntry(
-                id: id, fileExtension: fileExtension, fileStem: fileStem ?? id,
-                timestamp: timestamp, pixelWidth: pixelWidth, pixelHeight: pixelHeight,
-                hasAnnotations: hasAnnotations ?? false
-            )
+        @MainActor var message: String {
+            switch self {
+            case .disabled: return L("Screenshot history is disabled.")
+            case .busy: return L("Screenshot history is busy. Try again in a moment.")
+            case .conflict: return L("This screenshot changed in history. Save a separate file to keep your edits.")
+            case .failed: return L("Could not save screenshot history.")
+            }
         }
     }
+
+    typealias WriteCompletion = (Result<HistoryEntry, WriteError>) -> Void
 
     private struct PendingCapture {
         let entry: HistoryEntry
         let image: NSImage
         let rawImage: NSImage?
         let write: PendingWrite
+        let completion: WriteCompletion?
     }
 
     private nonisolated final class PendingWrite: Sendable {
@@ -85,11 +58,20 @@ final class ScreenshotHistory {
         let raw: PendingPNG?
         let annotationData: Data?
 
-        init(file: PendingPNG, thumbnail: CGImage?, raw: PendingPNG?, annotationData: Data?) {
+        private let budget: HistoryWriteBudget
+        private let cost: Int
+
+        init(file: PendingPNG, thumbnail: CGImage?, raw: PendingPNG?, annotationData: Data?, budget: HistoryWriteBudget, cost: Int) {
             self.file = file
             self.thumbnail = thumbnail
             self.raw = raw
             self.annotationData = annotationData
+            self.budget = budget
+            self.cost = cost
+        }
+
+        deinit {
+            budget.release(cost)
         }
     }
 
@@ -111,10 +93,12 @@ final class ScreenshotHistory {
 
     init(directory: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("com.fxzer.macshot/history"),
-         persistenceQueue: DispatchQueue = DispatchQueue(label: "com.fxzer.macshot.history.persistence", qos: .utility)
+         persistenceQueue: DispatchQueue = DispatchQueue(label: "com.fxzer.macshot.history.persistence", qos: .utility),
+         maxPendingBytes: Int = 192 * 1024 * 1024
     ) {
         historyDir = directory
         self.persistenceQueue = persistenceQueue
+        writeBudget = HistoryWriteBudget(limit: maxPendingBytes)
         indexFile = directory.appendingPathComponent("index.json")
         thumbnails.countLimit = 32
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [
@@ -124,25 +108,40 @@ final class ScreenshotHistory {
     }
 
     @discardableResult
-    func add(image: NSImage, rawImage: NSImage? = nil, annotations: [Annotation]? = nil) -> String? {
-        guard maxEntries > 0 else { return nil }
+    func add(
+        image: NSImage, rawImage: NSImage? = nil, annotations: [Annotation]? = nil,
+        completion: WriteCompletion? = nil
+    ) -> String? {
+        guard maxEntries > 0 else {
+            completion?(.failure(.disabled))
+            return nil
+        }
         let id = UUID().uuidString
-        return persist(id: id, timestamp: Date(), image: image, rawImage: rawImage, annotations: annotations) ? id : nil
+        return persist(id: id, timestamp: Date(), image: image, rawImage: rawImage, annotations: annotations, completion: completion) ? id : nil
     }
 
-    func updateEntry(id: String, compositedImage: NSImage, rawImage: NSImage?, annotations: [Annotation]?) {
-        guard let entry = entries.first(where: { $0.id == id }) else { return }
+    func entry(id: String) -> HistoryEntry? { entries.first { $0.id == id } }
+
+    func updateEntry(
+        _ entry: HistoryEntry, compositedImage: NSImage, rawImage: NSImage?, annotations: [Annotation]?,
+        completion: WriteCompletion? = nil
+    ) {
+        guard isCurrent(entry) else {
+            completion?(.failure(.conflict))
+            return
+        }
         _ = persist(
-            id: id, timestamp: entry.timestamp, image: compositedImage,
-            rawImage: rawImage, annotations: annotations
+            id: entry.id, timestamp: entry.timestamp, image: compositedImage,
+            rawImage: rawImage, annotations: annotations, completion: completion
         )
     }
 
     private func persist(
-        id: String, timestamp: Date, image: NSImage, rawImage: NSImage?, annotations: [Annotation]?
+        id: String, timestamp: Date, image: NSImage, rawImage: NSImage?, annotations: [Annotation]?,
+        completion: WriteCompletion?
     ) -> Bool {
         guard let main = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-            reportPersistenceError()
+            reportWriteFailure(.failed, completion: completion)
             return false
         }
 
@@ -151,9 +150,17 @@ final class ScreenshotHistory {
                 $0.tool == .filledRectangle || ($0.tool == .rectangle && $0.rectFillStyle != .stroke)
         } ?? false
         let keepsEditable = !containsRedaction || UserDefaults.standard.bool(forKey: "keepEditableRedactionHistory")
-        let raw = keepsEditable ? rawImage?.cgImage(forProposedRect: nil, context: nil, hints: nil) : nil
-        let annotationData = raw != nil ? annotations.flatMap(AnnotationSerializer.encode) : nil
+        let rawCandidate = keepsEditable ? rawImage?.cgImage(forProposedRect: nil, context: nil, hints: nil) : nil
+        let annotationData = rawCandidate != nil ? annotations.flatMap(AnnotationSerializer.encode) : nil
         let editable = annotationData != nil && !(annotations?.isEmpty ?? true)
+        let raw = editable ? rawCandidate : nil
+        let cost = main.bytesPerRow * main.height + (raw.map { $0.bytesPerRow * $0.height } ?? 0)
+        // 已开始编码的版本继续计入预算，直到后台释放最后一个引用。
+        // 仅在真正写入原图时计入 raw 体积；队列空闲时允许单张大图写入，避免长图被永久误判为积压。
+        guard writeBudget.reserve(cost) else {
+            reportWriteFailure(.busy, completion: completion)
+            return false
+        }
         let thumb = ImageRasterizer.downscale(image, maxDimension: 36)
         let entry = HistoryEntry(
             id: id, fileExtension: "png", fileStem: "v-\(UUID().uuidString)",
@@ -168,10 +175,10 @@ final class ScreenshotHistory {
         }
         let write = PendingWrite(
             file: file, thumbnail: thumb.cgImage(forProposedRect: nil, context: nil, hints: nil),
-            raw: rawFile, annotationData: editable ? annotationData : nil
+            raw: rawFile, annotationData: editable ? annotationData : nil, budget: writeBudget, cost: cost
         )
-        let previousPendingStem = pending[id]?.entry.fileStem
-        let contents = PendingCapture(entry: entry, image: image, rawImage: editable ? rawImage : nil, write: write)
+        let previous = pending[id]
+        let contents = PendingCapture(entry: entry, image: image, rawImage: editable ? rawImage : nil, write: write, completion: completion)
         pending[id] = contents
         if let index = entries.firstIndex(where: { $0.id == id }) {
             entries[index] = entry
@@ -194,6 +201,7 @@ final class ScreenshotHistory {
                         try raw.write(to: dir.appendingPathComponent("\(stem)_raw.png"))
                         try annotationData.write(to: dir.appendingPathComponent("\(stem)_annotations.json"), options: .atomic)
                     }
+                    HistoryPreview.storePreview(from: write.file.image, in: dir, stem: stem)
                     return true
                 } catch {
                     return false
@@ -203,7 +211,10 @@ final class ScreenshotHistory {
                 self?.completeWrite(entry, written: written)
             }
         }
-        if let previousPendingStem { notifyFileWaiters(for: previousPendingStem, url: nil) }
+        if let previous {
+            notifyFileWaiters(for: previous.entry.fileStem, url: nil)
+            previous.completion?(.failure(.conflict))
+        }
         return true
     }
 
@@ -213,12 +224,14 @@ final class ScreenshotHistory {
             let url = committed[id]?.fileStem == entry.fileStem ? fileURL(for: entry) : nil
             notifyFileWaiters(for: entry.fileStem, url: url)
         }
-        guard pending[id]?.entry.fileStem == entry.fileStem else {
+        guard let snapshot = pending[id], snapshot.entry.fileStem == entry.fileStem else {
             deleteFiles(entry)
             return
         }
 
         let old = committed[id]
+        var result: Result<HistoryEntry, WriteError> = .failure(.failed)
+        defer { snapshot.completion?(result) }
         var updated = committed
         // 缓存仅保留近期小图，历史索引不持有每一项的缩略图。
         var indexed = entry
@@ -234,7 +247,7 @@ final class ScreenshotHistory {
                 else { entries.remove(at: index) }
             }
             deleteFiles(entry)
-            reportPersistenceError()
+            if snapshot.completion == nil { reportWriteFailure(.failed) }
             return
         }
 
@@ -247,6 +260,7 @@ final class ScreenshotHistory {
             entries.removeAll { $0.id == dropped.id && pending[$0.id] == nil }
             deleteFiles(dropped)
         }
+        if committed[id]?.fileStem == indexed.fileStem { result = .success(indexed) }
     }
 
     func pruneToMax() {
@@ -263,23 +277,32 @@ final class ScreenshotHistory {
         guard !ids.isEmpty else { return }
         let remaining = committed.filter { !ids.contains($0.key) }
         guard committed.count == remaining.count || saveIndex(remaining) else {
-            reportPersistenceError()
+            reportWriteFailure(.failed)
             return
         }
-        var removedPendingStems: [String] = []
+        var removedPending: [PendingCapture] = []
         for id in ids {
             if let entry = committed.removeValue(forKey: id) { deleteFiles(entry) }
-            if let snapshot = pending.removeValue(forKey: id) { removedPendingStems.append(snapshot.entry.fileStem) }
+            if let snapshot = pending.removeValue(forKey: id) { removedPending.append(snapshot) }
         }
         entries.removeAll { ids.contains($0.id) }
-        for stem in removedPendingStems { notifyFileWaiters(for: stem, url: nil) }
+        for item in removedPending {
+            notifyFileWaiters(for: item.entry.fileStem, url: nil)
+            item.completion?(.failure(.conflict))
+        }
     }
 
-    func copyEntry(id: String, completion: ((Int?) -> Void)? = nil) {
-        guard let entry = entries.first(where: { $0.id == id }) else { completion?(nil); return }
+    func isCurrent(_ entry: HistoryEntry) -> Bool {
+        (pending[entry.id]?.entry.fileStem ?? committed[entry.id]?.fileStem) == entry.fileStem
+    }
+
+    func copyEntry(_ entry: HistoryEntry, completion: ((Int?) -> Void)? = nil) {
+        guard isCurrent(entry) else { completion?(nil); return }
         let intent = PasteboardWriter.beginWrite()
-        if let image = pending[id]?.image {
-            ImageEncoder.copyToClipboard(image, intent: intent, completion: completion)
+        if let image = pending[entry.id]?.image {
+            ImageEncoder.copyToClipboard(image, intent: intent, shouldWrite: { [weak self] in
+                self?.isCurrent(entry) == true
+            }, completion: completion)
             return
         }
 
@@ -287,22 +310,25 @@ final class ScreenshotHistory {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let image = url.flatMap { NSImage(contentsOf: $0) }
             DispatchQueue.main.async { [weak self] in
-                guard let image, self?.entries.contains(where: { $0.id == id }) == true else {
+                guard let image, self?.isCurrent(entry) == true else {
                     completion?(nil)
                     return
                 }
-                ImageEncoder.copyToClipboard(image, intent: intent, completion: completion)
+                ImageEncoder.copyToClipboard(image, intent: intent, shouldWrite: { [weak self] in
+                    self?.isCurrent(entry) == true
+                }, completion: completion)
             }
         }
     }
 
     func loadImage(for entry: HistoryEntry) -> NSImage? {
-        pending[entry.id]?.image ?? fileURL(for: entry).flatMap { NSImage(contentsOf: $0) }
+        guard isCurrent(entry) else { return nil }
+        return pending[entry.id]?.image ?? fileURL(for: entry).flatMap { NSImage(contentsOf: $0) }
     }
 
     func fileURL(for entry: HistoryEntry) -> URL? {
-        guard let stored = committed[entry.id] else { return nil }
-        return historyDir.appendingPathComponent("\(stored.fileStem).\(stored.fileExtension)")
+        guard isCurrent(entry), committed[entry.id]?.fileStem == entry.fileStem else { return nil }
+        return historyDir.appendingPathComponent("\(entry.fileStem).\(entry.fileExtension)")
     }
 
     /// 等待调用时选中的版本。写入失败、删除或被新版本取代时返回 nil。
@@ -326,18 +352,18 @@ final class ScreenshotHistory {
         for callback in callbacks { callback(url) }
     }
 
-    func loadRawImage(for entry: HistoryEntry) -> NSImage? {
-        if let snapshot = pending[entry.id] { return snapshot.rawImage }
-        guard entry.hasAnnotations else { return nil }
-        return NSImage(contentsOf: historyDir.appendingPathComponent("\(entry.fileStem)_raw.png"))
-    }
-
-    func loadAnnotations(for entry: HistoryEntry) -> [Annotation]? {
-        if let snapshot = pending[entry.id] { return snapshot.write.annotationData.flatMap(AnnotationSerializer.decode) }
-        guard entry.hasAnnotations,
-              let data = try? Data(contentsOf: historyDir.appendingPathComponent("\(entry.fileStem)_annotations.json"))
-        else { return nil }
-        return AnnotationSerializer.decode(data)
+    func loadEditorContent(for entry: HistoryEntry) -> (image: NSImage, annotations: [Annotation], isFlattened: Bool)? {
+        guard isCurrent(entry) else { return nil }
+        if entry.hasAnnotations {
+            let snapshot = pending[entry.id]
+            let stem = entry.fileStem
+            let raw = snapshot?.rawImage ?? NSImage(contentsOf: historyDir.appendingPathComponent("\(stem)_raw.png"))
+            let data = snapshot?.write.annotationData ?? (try? Data(contentsOf: historyDir.appendingPathComponent("\(stem)_annotations.json")))
+            if let raw, let annotations = data.flatMap(AnnotationSerializer.decode) {
+                return (raw, annotations, false)
+            }
+        }
+        return loadImage(for: entry).map { ($0, [], true) }
     }
 
     func loadThumbnail(for entry: HistoryEntry) -> NSImage? {
@@ -348,69 +374,13 @@ final class ScreenshotHistory {
         NSImage(contentsOf: historyDir.appendingPathComponent("\(fileStem)_thumb.png"))
     }
 
-    nonisolated static func cachedPreview(historyDir: URL, fileStem: String, fileExtension: String) -> NSImage? {
-        previewCache.lookup(historyDir.appendingPathComponent("\(fileStem).\(fileExtension)")).0
-    }
-
-    nonisolated static func loadPreviewInBackground(
-        historyDir: URL, fileStem: String, fileExtension: String
-    ) -> NSImage? {
-        let url = historyDir.appendingPathComponent("\(fileStem).\(fileExtension)")
-        let (cached, generation) = previewCache.lookup(url)
-        if let cached { return cached }
-        let previewURL = historyDir.appendingPathComponent("\(fileStem)_preview.png")
-        if FileManager.default.fileExists(atPath: previewURL.path),
-           let preview = NSImage(contentsOf: previewURL) { return preview }
-        let options = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 360
-        ] as CFDictionary
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let preview = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
-        let image = NSImage(cgImage: preview, size: NSSize(width: preview.width, height: preview.height))
-        previewCache.insert(image, for: url, cost: preview.bytesPerRow * preview.height, generation: generation)
-        return image
-    }
-
-    private nonisolated static let previewCache = PreviewCache()
-
-    private nonisolated final class PreviewCache: @unchecked Sendable {
-        private let images = NSCache<NSURL, NSImage>()
-        private let lock = NSLock()
-        private var generation: UInt64 = 0
-
-        init() {
-            images.countLimit = 48
-            images.totalCostLimit = 12 * 1024 * 1024
-        }
-
-        func lookup(_ url: URL) -> (NSImage?, UInt64) {
-            lock.withLock { (images.object(forKey: url as NSURL), generation) }
-        }
-
-        func insert(_ image: NSImage, for url: URL, cost: Int, generation: UInt64) {
-            lock.withLock {
-                guard generation == self.generation else { return }
-                images.setObject(image, forKey: url as NSURL, cost: cost)
-            }
-        }
-
-        func remove(_ url: URL) {
-            lock.withLock {
-                generation &+= 1
-                images.removeObject(forKey: url as NSURL)
-            }
-        }
-    }
-
     private func ordered(_ records: [String: HistoryEntry]) -> [HistoryEntry] {
         records.values.sorted { $0.timestamp > $1.timestamp }
     }
 
     private func saveIndex(_ records: [String: HistoryEntry]) -> Bool {
         do {
-            let data = try JSONEncoder().encode(ordered(records).map(IndexEntry.init))
+            let data = try JSONEncoder().encode(ordered(records).map(HistoryEntry.IndexEntry.init))
             try data.write(to: indexFile, options: .atomic)
             return true
         } catch {
@@ -420,8 +390,8 @@ final class ScreenshotHistory {
 
     private func loadIndex() {
         guard let data = try? Data(contentsOf: indexFile),
-              let index = try? JSONDecoder().decode([IndexEntry].self, from: data) else { return }
-        for item in index { committed[item.id] = item.entry }
+              let index = try? JSONDecoder().decode([HistoryEntry.IndexEntry].self, from: data) else { return }
+        for entry in index.compactMap(\.entry) { committed[entry.id] = entry }
         entries = ordered(committed)
 
         let initial = entries
@@ -458,7 +428,7 @@ final class ScreenshotHistory {
         let stem = entry.fileStem
         let dir = historyDir
         let original = dir.appendingPathComponent("\(stem).\(entry.fileExtension)")
-        Self.previewCache.remove(original)
+        HistoryPreview.invalidate(original)
         thumbnails.removeObject(forKey: stem as NSString)
         let names = [
             "\(stem).\(entry.fileExtension)", "\(stem)_thumb.png",
@@ -467,12 +437,13 @@ final class ScreenshotHistory {
         persistenceQueue.async {
             for name in names { try? FileManager.default.removeItem(at: dir.appendingPathComponent(name)) }
             // 淘汰在等待磁盘删除期间重新读取的预览。
-            Self.previewCache.remove(original)
+            HistoryPreview.invalidate(original)
         }
     }
 
-    private func reportPersistenceError() {
-        NSLog("[MacShot] Could not persist screenshot history")
+    private func reportWriteFailure(_ error: WriteError, completion: WriteCompletion? = nil) {
+        if let completion { completion(.failure(error)) }
+        else { onAutomaticWriteFailure?(error) }
     }
 
     nonisolated private static func storageScale(_ image: NSImage, pixelWidth: Int) -> CGFloat {
@@ -486,5 +457,26 @@ final class ScreenshotHistory {
         let properties = [kCGImagePropertyDPIWidth: dpi, kCGImagePropertyDPIHeight: dpi] as CFDictionary
         CGImageDestinationAddImage(destination, image, properties)
         return CGImageDestinationFinalize(destination)
+    }
+}
+
+nonisolated final class HistoryWriteBudget: @unchecked Sendable {
+    private let lock = NSLock()
+    private let limit: Int
+    private var used = 0
+
+    init(limit: Int) { self.limit = limit }
+
+    func reserve(_ bytes: Int) -> Bool {
+        lock.withLock {
+            // 队列完全空闲时允许单张合法大图（如超长滚动截图）通过，只对并发积压实施背压限制。
+            guard used == 0 || bytes <= limit - used else { return false }
+            used += bytes
+            return true
+        }
+    }
+
+    func release(_ bytes: Int) {
+        lock.withLock { used = max(0, used - bytes) }
     }
 }

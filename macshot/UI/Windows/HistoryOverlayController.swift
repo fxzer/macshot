@@ -105,6 +105,13 @@ final class HistoryOverlayController: NSObject {
         NotificationCenter.default.addObserver(
             self, selector: #selector(appDidResignActive),
             name: NSApplication.didResignActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(historyDidChange),
+            name: ScreenshotHistory.didChangeNotification, object: nil)
+    }
+
+    @objc private func historyDidChange() {
+        if panel != nil { contentView?.loadEntries(preserveScroll: true) }
     }
 
     @objc private func appDidResignActive() {
@@ -130,6 +137,8 @@ final class HistoryOverlayController: NSObject {
         quickLookPendingStem = nil
         NotificationCenter.default.removeObserver(self,
             name: NSApplication.didResignActiveNotification, object: nil)
+        NotificationCenter.default.removeObserver(self,
+            name: ScreenshotHistory.didChangeNotification, object: nil)
 
         // Always tear down the backdrop immediately so it never blocks input
         if let bd = backdropWindow {
@@ -176,7 +185,7 @@ final class HistoryOverlayController: NSObject {
 
     func copyAndDismiss(index: Int) {
         guard let entry = displayedEntry(at: index) else { showUnavailableScreenshot(); return }
-        ScreenshotHistory.shared.copyEntry(id: entry.id) { [weak self] changeCount in
+        ScreenshotHistory.shared.copyEntry(entry) { [weak self] changeCount in
             guard let self, self.panel != nil else { return }
             if changeCount != nil { self.dismiss() }
             else { self.showUnavailableScreenshot() }
@@ -195,7 +204,7 @@ final class HistoryOverlayController: NSObject {
         }
 
         guard let entry = displayedEntry(at: index) else { showUnavailableScreenshot(); return }
-        ScreenshotHistory.shared.copyEntry(id: entry.id) { [weak self] changeCount in
+        ScreenshotHistory.shared.copyEntry(entry) { [weak self] changeCount in
             guard let self, self.panel != nil else { return }
             guard let changeCount else {
                 self.showUnavailableScreenshot()
@@ -213,8 +222,8 @@ final class HistoryOverlayController: NSObject {
     }
 
     private func displayedEntry(at index: Int) -> HistoryEntry? {
-        guard let id = contentView?.entryID(at: index) else { return nil }
-        return ScreenshotHistory.shared.entries.first { $0.id == id }
+        guard let entry = contentView?.entry(at: index), ScreenshotHistory.shared.isCurrent(entry) else { return nil }
+        return entry
     }
 
     private func showUnavailableScreenshot() {
@@ -228,26 +237,17 @@ final class HistoryOverlayController: NSObject {
     }
 
     func openInEditor(index: Int) {
-        guard let entry = displayedEntry(at: index) else { showUnavailableScreenshot(); return }
-
-        // Try loading editable annotations + raw image first
-        if entry.hasAnnotations,
-           let rawImage = ScreenshotHistory.shared.loadRawImage(for: entry),
-           let annotations = ScreenshotHistory.shared.loadAnnotations(for: entry) {
-            dismiss()
-            let entryID = entry.id
-            DispatchQueue.main.async {
-                DetachedEditorWindowController.open(image: rawImage, annotations: annotations, historyEntryID: entryID)
-            }
+        guard let entry = displayedEntry(at: index),
+              let content = ScreenshotHistory.shared.loadEditorContent(for: entry) else {
+            showUnavailableScreenshot()
             return
         }
-
-        // Fall back to flattened image (old entries or missing files) — beautify already baked in
-        guard let image = ScreenshotHistory.shared.loadImage(for: entry) else { return }
         dismiss()
-        let entryID = entry.id
         DispatchQueue.main.async {
-            DetachedEditorWindowController.open(image: image, historyEntryID: entryID, disableBeautify: true)
+            DetachedEditorWindowController.open(
+                image: content.image, annotations: content.annotations,
+                historyEntry: entry, disableBeautify: content.isFlattened
+            )
         }
     }
 
@@ -459,8 +459,8 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
     private var _filteredIndices: [Int] = []
     var filteredIndices: [Int] { _filteredIndices }
 
-    func entryID(at index: Int) -> String? {
-        entries.indices.contains(index) ? entries[index].id : nil
+    func entry(at index: Int) -> HistoryEntry? {
+        entries.indices.contains(index) ? entries[index] : nil
     }
     private var previews: [String: NSImage] = [:]
     private var cardRects: [NSRect] = []
@@ -538,9 +538,14 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
 
     // MARK: - Data Loading
 
-    func loadEntries() {
+    func loadEntries(preserveScroll: Bool = false) {
+        let selectedID = _filteredIndices.indices.contains(selectedIndex) ? entries[_filteredIndices[selectedIndex]].id : nil
         entries = ScreenshotHistory.shared.entries
-        applyFilter()
+        applyFilter(resetScroll: !preserveScroll)
+        if preserveScroll {
+            selectedIndex = _filteredIndices.firstIndex { entries[$0].id == selectedID }
+                ?? min(selectedIndex, max(0, _filteredIndices.count - 1))
+        }
     }
 
     private var previewWindow: [String] = []
@@ -561,7 +566,7 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
         let history = ScreenshotHistory.shared
         let directory = history.historyDir
         for entry in nearby where !fullPreviewStems.contains(entry.fileStem) {
-            if let image = ScreenshotHistory.cachedPreview(
+            if let image = HistoryPreview.cached(
                 historyDir: directory, fileStem: entry.fileStem, fileExtension: entry.fileExtension
             ) {
                 applyLoadedPreview(image, stem: entry.fileStem, isFull: true)
@@ -579,7 +584,7 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
                 self.waitingForPreviewStems.remove(entry.fileStem)
                 guard url != nil, self.previewWindow.contains(entry.fileStem) else { return }
                 Task.detached(priority: .userInitiated) { [weak self] in
-                    guard let image = ScreenshotHistory.loadPreviewInBackground(
+                    guard let image = HistoryPreview.load(
                         historyDir: directory, fileStem: entry.fileStem, fileExtension: entry.fileExtension
                     ) else { return }
                     await self?.applyLoadedPreview(image, stem: entry.fileStem, isFull: true)
@@ -602,7 +607,7 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
             }
             for entry in onDisk {
                 guard !Task.isCancelled else { return }
-                if let image = ScreenshotHistory.loadPreviewInBackground(
+                if let image = HistoryPreview.load(
                     historyDir: directory, fileStem: entry.fileStem, fileExtension: entry.fileExtension
                 ) {
                     await self?.applyLoadedPreview(image, stem: entry.fileStem, isFull: true)
@@ -619,12 +624,12 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
         needsDisplay = true
     }
 
-    private func applyFilter() {
+    private func applyFilter(resetScroll: Bool = true) {
         _filteredIndices = entries.enumerated().compactMap { (i, entry) in
             activeFilter.matches(entry) ? i : nil
         }
-        scrollOffset = 0
         layoutCards()
+        scrollOffset = resetScroll ? 0 : min(scrollOffset, max(0, contentWidth - bounds.width))
         loadVisiblePreviews()
         needsDisplay = true
     }
@@ -966,11 +971,11 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
         let globalIndex = _filteredIndices[filterIndex]
         let entry = entries[globalIndex]
         let history = ScreenshotHistory.shared
-        guard let current = history.entries.first(where: { $0.id == entry.id }) else { NSSound.beep(); return }
+        guard history.isCurrent(entry) else { NSSound.beep(); return }
         let writer: NSPasteboardWriting
-        if let pending = history.pendingPNG(for: current) {
-            writer = HistoryDragFilePromise.makeProvider(file: pending, filename: "\(current.fileStem).png")
-        } else if let url = history.fileURL(for: current) {
+        if let pending = history.pendingPNG(for: entry) {
+            writer = HistoryDragFilePromise.makeProvider(file: pending, filename: "\(entry.fileStem).png")
+        } else if let url = history.fileURL(for: entry) {
             writer = url as NSURL
         } else {
             NSSound.beep()
@@ -981,7 +986,7 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
         // Use the preview as the drag image
         var cardRect = cardRects[filterIndex]
         cardRect.origin.x -= scrollOffset
-        if let preview = previews[entry.fileStem] ?? history.loadThumbnail(for: current) {
+        if let preview = previews[entry.fileStem] ?? history.loadThumbnail(for: entry) {
             dragItem.setDraggingFrame(cardRect, contents: preview)
         }
 

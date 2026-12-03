@@ -119,10 +119,10 @@ final class ScreenshotOutputCoordinator: NSObject, PinWindowControllerDelegate, 
         }
         controller.onCopy = { [weak self, weak controller] in
             guard let controller, let image = self?.thumbnailOutput(from: controller) else { return }
-            ImageEncoder.copyToClipboard(image) { [weak self, weak controller] changeCount in
+            ImageEncoder.copyToClipboard(image, completion: { [weak self, weak controller] changeCount in
                 if changeCount != nil { controller?.dismiss() }
                 else { self?.showStatusError(message: L("Could not copy the screenshot.")) }
-            }
+            })
         }
         controller.onSave = { [weak self, weak controller] in
             guard let controller, let image = self?.thumbnailOutput(from: controller) else { return }
@@ -223,13 +223,13 @@ final class ScreenshotOutputCoordinator: NSObject, PinWindowControllerDelegate, 
                 DetachedEditorWindowController.open(
                     image: data.rawImage,
                     annotations: data.annotations,
-                    historyEntryID: historyEntryID
+                    historyEntry: historyEntryID.flatMap(ScreenshotHistory.shared.entry(id:))
                 )
             } else {
                 DetachedEditorWindowController.open(
                     image: image,
                     tool: .select,
-                    historyEntryID: historyEntryID,
+                    historyEntry: historyEntryID.flatMap(ScreenshotHistory.shared.entry(id:)),
                     disableBeautify: true
                 )
             }
@@ -463,49 +463,34 @@ final class ScreenshotOutputCoordinator: NSObject, PinWindowControllerDelegate, 
         return ScreenshotHistory.shared.loadImage(for: entry)
     }
 
-    /// Open editor from history entry, with fallback to provided image
     private func openEditorFromHistory(entryID: String?, fallbackImage: NSImage?) {
         MemoryDiagnostics.snapshot(
             "ScreenshotOutput.openEditorFromHistory.begin",
             images: [("fallbackImage", fallbackImage)],
             metadata: "entryID=\(entryID ?? "nil")"
         )
-        if let entryID = entryID,
-           let entry = ScreenshotHistory.shared.entries.first(where: { $0.id == entryID }),
-           let rawImage = ScreenshotHistory.shared.loadRawImage(for: entry),
-           let annotations = ScreenshotHistory.shared.loadAnnotations(for: entry) {
+        let history = ScreenshotHistory.shared
+        if let entry = entryID.flatMap(history.entry(id:)),
+           let content = history.loadEditorContent(for: entry) {
             DetachedEditorWindowController.open(
-                image: rawImage,
-                annotations: annotations,
-                historyEntryID: entryID
+                image: content.image, annotations: content.annotations,
+                historyEntry: entry, disableBeautify: content.isFlattened
             )
             MemoryDiagnostics.snapshot(
-                "ScreenshotOutput.openEditorFromHistory.loadedEditable",
-                images: [("rawImage", rawImage)],
-                metadata: "entryID=\(entryID) annotations=\(annotations.count)"
+                content.isFlattened
+                    ? "ScreenshotOutput.openEditorFromHistory.loadedComposited"
+                    : "ScreenshotOutput.openEditorFromHistory.loadedEditable",
+                images: [("image", content.image)],
+                metadata: "entryID=\(entry.id) annotations=\(content.annotations.count)"
             )
-        } else if let historyImage = loadImageFromHistory(entryID: entryID) {
-            DetachedEditorWindowController.open(
-                image: historyImage,
-                historyEntryID: entryID,
-                disableBeautify: true
-            )
-            MemoryDiagnostics.snapshot(
-                "ScreenshotOutput.openEditorFromHistory.loadedComposited",
-                images: [("historyImage", historyImage)],
-                metadata: "entryID=\(entryID ?? "nil")"
-            )
-        } else if let fallback = fallbackImage {
-            DetachedEditorWindowController.open(
-                image: fallback,
-                historyEntryID: entryID,
-                disableBeautify: true
-            )
+        } else if let fallbackImage {
+            DetachedEditorWindowController.open(image: fallbackImage, disableBeautify: true)
             MemoryDiagnostics.snapshot(
                 "ScreenshotOutput.openEditorFromHistory.fallback",
-                images: [("fallbackImage", fallback)],
+                images: [("fallbackImage", fallbackImage)],
                 metadata: "entryID=\(entryID ?? "nil")"
             )
         }
     }
+
 }

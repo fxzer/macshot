@@ -132,6 +132,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.servicesProvider = self
         NSUpdateDynamicServices()
         guard launchCoordinator.applicationDidFinishLaunching() else { return }
+        ScreenshotHistory.shared.onAutomaticWriteFailure = { [weak self] error in
+            self?.showStatusError(message: error.message)
+        }
         menuCaptureShortcut = MenuTrackingCaptureShortcut(
             shouldTrack: { [weak self] menu in
                 guard let self else { return false }
