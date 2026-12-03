@@ -4,7 +4,7 @@ import CoreImage
 
 /// Editor window that intercepts Cmd+Q to close itself instead of quitting the app.
 /// Uses performClose so windowShouldClose is called (triggers unsaved changes warning).
-private class EditorWindow: NSWindow {
+final class EditorWindow: NSWindow {
     var isSavingCapture = false
     var cancelSharePreparation: (() -> Void)?
 
@@ -48,9 +48,9 @@ private class EditorWindow: NSWindow {
 @MainActor
 class DetachedEditorWindowController: NSObject, NSWindowDelegate {
 
-    private var window: EditorWindow?
-    private var overlayView: OverlayView?
-    private var topBar: EditorTopBarView?
+    var window: EditorWindow?
+    var overlayView: OverlayView?
+    var topBar: EditorTopBarView?
     private var backgroundRemovalToken: BackgroundRemovalProcessor.CancellationToken?
     private var addCaptureHandler: AddCaptureOverlayHandler?
     private static var activeOCRController: OCRResultController?
@@ -63,12 +63,14 @@ class DetachedEditorWindowController: NSObject, NSWindowDelegate {
     private static var activeControllers: [DetachedEditorWindowController] = []
 
     /// History entry ID — when set, "Done" button appears and commits edits back to history.
-    private var historyEntryID: String?
-    /// Snapshot of undo stack depth when last saved, to detect changes.
-    private var lastSavedUndoDepth: Int = 0
+    var historyEntry: HistoryEntry?
+    var savedDocumentRevision: UInt64 = 0
+    var historySaveInProgress = false
+    var pendingSaveAndCloseShowThumbnail: Bool?
+    var pendingAutoSave = false
     /// True if the image has never been output (copied, saved, etc.) — closing would lose the capture.
     /// Set to false on first output action. Editors opened from files start false.
-    private var screenshotNeverOutput: Bool = true
+    var screenshotNeverOutput: Bool = true
     /// When true, force beautify off on open (image already has beautify baked in).
     private var disableBeautifyOnOpen: Bool = false
     /// Tracks whether the initial aspect-fit zoom has been applied. Once set, further
@@ -78,17 +80,17 @@ class DetachedEditorWindowController: NSObject, NSWindowDelegate {
     /// Open an editor window with the given image (typically from captureSelectedRegion).
     /// When `disableBeautify` is true, beautify starts off regardless of UserDefaults
     /// (used when the image already has beautify baked in).
-    static func open(image: NSImage, tool: AnnotationTool? = nil, color: NSColor? = nil, strokeWidth: CGFloat? = nil, annotations: [Annotation] = [], historyEntryID: String? = nil, fromCapture: Bool = false, disableBeautify: Bool = false) {
+    static func open(image: NSImage, tool: AnnotationTool? = nil, color: NSColor? = nil, strokeWidth: CGFloat? = nil, annotations: [Annotation] = [], historyEntry: HistoryEntry? = nil, fromCapture: Bool = false, disableBeautify: Bool = false) {
         MemoryDiagnostics.snapshot(
             "DetachedEditor.open",
             images: [("image", image)],
-            metadata: "annotations=\(annotations.count) historyEntryID=\(historyEntryID ?? "nil") fromCapture=\(fromCapture)"
+            metadata: "annotations=\(annotations.count) historyEntryID=\(historyEntry?.id ?? "nil") fromCapture=\(fromCapture)"
         )
         let controller = DetachedEditorWindowController()
-        controller.historyEntryID = historyEntryID
+        controller.historyEntry = historyEntry
         controller.disableBeautifyOnOpen = disableBeautify
         // Only warn about unsaved capture if the image came from a live capture (not a file on disk)
-        controller.screenshotNeverOutput = fromCapture && historyEntryID == nil
+        controller.screenshotNeverOutput = fromCapture && historyEntry == nil
         controller.show(image: image, tool: tool, color: color, strokeWidth: strokeWidth, annotations: annotations)
         activeControllers.append(controller)
         (NSApp.delegate as? AppDelegate)?.updateDockIconVisibility()
@@ -98,7 +100,7 @@ class DetachedEditorWindowController: NSObject, NSWindowDelegate {
         var memory = MemoryDiagnostics.makeScope(
             "DetachedEditor.show",
             images: [("image", image)],
-            metadata: "annotations=\(annotations.count) historyEntryID=\(historyEntryID ?? "nil")"
+            metadata: "annotations=\(annotations.count) historyEntryID=\(historyEntry?.id ?? "nil")"
         )
         let imgSize = image.size
         let screen = NSScreen.main ?? NSScreen.screens.first
@@ -215,9 +217,9 @@ class DetachedEditorWindowController: NSObject, NSWindowDelegate {
         self.topBar = topBar
 
         // Show "Done" button when editing a history entry
-        if historyEntryID != nil {
+        if historyEntry != nil {
             topBar.showDoneButton()
-            topBar.onDone = { [weak self] in self?.commitToHistory() }
+            topBar.onDone = { [weak self] in self?.saveAndClose(showThumbnail: true) }
         }
         if let scale = NSScreen.main?.backingScaleFactor,
            let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
@@ -242,7 +244,7 @@ class DetachedEditorWindowController: NSObject, NSWindowDelegate {
         view.updateEditorFrameForBeautify()
 
         // Snapshot undo depth as the "clean" state for unsaved changes detection
-        lastSavedUndoDepth = view.undoStack.count
+        savedDocumentRevision = view.documentRevision
 
         win.contentView = container
         win.makeKeyAndOrderFront(nil)
@@ -281,19 +283,8 @@ class DetachedEditorWindowController: NSObject, NSWindowDelegate {
         window?.cancelSharePreparation?()
         guard let view = overlayView else { return true }
 
-        // Determine if there are unsaved changes worth warning about
-        let hasChanges: Bool
-        if historyEntryID != nil {
-            // Linked to history — check if undo stack changed since last save
-            hasChanges = view.undoStack.count != lastSavedUndoDepth
-        } else {
-            // Not in history — warn if the image has never been saved/copied
-            // (the capture would be lost entirely on close)
-            hasChanges = view.undoStack.count > lastSavedUndoDepth
-                || view.annotations.contains(where: { $0.isMovable })
-                || screenshotNeverOutput
-        }
-
+        view.commitTextFieldIfNeeded()
+        let hasChanges = view.documentRevision != savedDocumentRevision || screenshotNeverOutput
         guard hasChanges else { return true }
 
         let alert = NSAlert()
@@ -308,19 +299,8 @@ class DetachedEditorWindowController: NSObject, NSWindowDelegate {
             guard let self = self else { return }
             switch response {
             case .alertFirstButtonReturn:
-                // Save & Close — create history entry if needed, then save
-                if self.historyEntryID == nil, let composited = view.captureSelectedRegion() {
-                    let image = self.applyPostProcessing(composited)
-                    self.ensureInHistory(compositedImage: image)
-                } else {
-                    self.saveToHistory()
-                }
-                sender.close()
+                self.saveAndClose()
             case .alertSecondButtonReturn:
-                // Discard — close without saving, suppress re-triggering the warning
-                self.historyEntryID = nil
-                self.screenshotNeverOutput = false
-                self.lastSavedUndoDepth = view.undoStack.count
                 sender.close()
             default:
                 break  // Cancel
@@ -332,6 +312,8 @@ class DetachedEditorWindowController: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         sharePreparation.cancel()
         window?.cancelSharePreparation = nil
+        pendingSaveAndCloseShowThumbnail = nil
+        pendingAutoSave = false
         backgroundRemovalToken?.cancel()
         backgroundRemovalToken = nil
         // Remove notification observers registered in show() — they capture weak refs
@@ -358,57 +340,8 @@ class DetachedEditorWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    /// Save current editor state to the linked history entry (without closing).
-    private func saveToHistory(preRenderedImage: NSImage? = nil) {
-        guard let entryID = historyEntryID, let view = overlayView else { return }
-        let finalImage: NSImage
-        if let preRenderedImage {
-            finalImage = preRenderedImage
-        } else {
-            guard let composited = view.captureSelectedRegion() else { return }
-            finalImage = applyPostProcessing(composited)
-        }
-        let annotations = view.annotations.filter { $0.isMovable }
-        let rawImage: NSImage? = annotations.isEmpty ? nil : view.captureSelectedRegionRaw()
-        ScreenshotHistory.shared.updateEntry(
-            id: entryID,
-            compositedImage: finalImage,
-            rawImage: rawImage,
-            annotations: annotations.isEmpty ? nil : annotations)
-        lastSavedUndoDepth = view.undoStack.count
-        // Update floating thumbnail if it's still visible
-        (NSApp.delegate as? AppDelegate)?.refreshThumbnail(for: entryID, image: finalImage)
-    }
-
-    /// Commit current editor state back to the history entry, then close.
-    private func commitToHistory() {
-        // Capture the final image before close tears down the view
-        let finalImage: NSImage?
-        if let view = overlayView, let composited = view.captureSelectedRegion() {
-            finalImage = applyPostProcessing(composited)
-        } else {
-            finalImage = nil
-        }
-        saveToHistory(preRenderedImage: finalImage)
-        window?.close()
-        // Show a new floating thumbnail with the saved image
-        if let image = finalImage, let entryID = historyEntryID {
-            (NSApp.delegate as? AppDelegate)?.showFloatingThumbnail(image: image, historyEntryID: entryID)
-        }
-    }
-
-    /// Called by output actions (copy, save, etc.) to persist changes to history.
-    private func autoSaveToHistoryIfNeeded(compositedImage: NSImage) {
-        screenshotNeverOutput = false
-        if historyEntryID == nil {
-            ensureInHistory(compositedImage: compositedImage)
-        } else {
-            saveToHistory(preRenderedImage: compositedImage)
-        }
-    }
-
     /// Apply image effects and beautify to the captured image.
-    private func applyPostProcessing(_ image: NSImage) -> NSImage {
+    func applyPostProcessing(_ image: NSImage) -> NSImage {
         var result = image
         if let view = overlayView, view.effectsActive {
             result = ImageEffects.apply(to: result, config: view.effectsConfig)
@@ -485,31 +418,11 @@ extension DetachedEditorWindowController: OverlayViewDelegate {
     }
 
     func overlayViewDidRequestSave() {
-        guard let view = overlayView,
-              let raw = view.captureSelectedRegion() else { return }
+        guard let view = overlayView, let raw = view.captureSelectedRegion() else { return }
         let image = applyPostProcessing(raw)
-        guard let window, !window.isSavingCapture else { return }
-        let format = ImageEncoder.format
-        let savePanel = NSSavePanel()
-        savePanel.allowedContentTypes = [format.utType]
-        savePanel.nameFieldStringValue = FilenameTemplateEngine.makeFilename(
-            kind: .screenshot,
-            fileExtension: format.fileExtension
-        )
-        savePanel.directoryURL = SaveDirectoryAccess.directoryHint()
-        savePanel.beginSheetModal(for: window) { [weak self, weak window] response in
-            guard response == .OK, let url = savePanel.url, let window, !window.isSavingCapture else { return }
-            window.isSavingCapture = true
-            self?.overlayView?.showOverlayHint(L("Saving screenshot…"))
-            ImageSaveService.saveAsync(image, to: url, format: format) { [weak self, weak window] result in
-                window?.isSavingCapture = false
-                guard self?.window === window, window != nil else { return }
-                (NSApp.delegate as? AppDelegate)?.showSaveResultToast(result)
-                if case .success = result {
-                    self?.autoSaveToHistoryIfNeeded(compositedImage: image)
-                    self?.window?.close()
-                }
-            }
+        presentFileSave(image) { [weak self] in
+            self?.autoSaveToHistoryIfNeeded(compositedImage: image)
+            self?.window?.close()
         }
     }
 
@@ -592,87 +505,21 @@ extension DetachedEditorWindowController: OverlayViewDelegate {
             ImageEncoder.copyToClipboard(image)
         }
         if actions.saveToFile {
-            if let appDelegate = NSApp.delegate as? AppDelegate {
-                appDelegate.saveImageToPreferredDirectory(image) { [weak self] result in
-                    guard let self = self else { return }
-                    if case .success = result {
-                        self.finishQuickSave(image: image, actions: actions)
-                    }
-                }
-            } else {
-                saveImageToDirectory(image) { [weak self] result in
-                    guard let self = self else { return }
-                    switch result {
-                    case .success:
-                        self.finishQuickSave(image: image, actions: actions)
-                    case .failure(let error):
-                        let message = error.localizedDescription.isEmpty ? L("Save failed") : error.localizedDescription
-                        self.overlayView?.showOverlayError(message)
-                    }
-                }
-            }
+            saveImageToDirectory(image) { [weak self] in self?.finishQuickSave(image: image, actions: actions) }
         } else {
             finishQuickSave(image: image, actions: actions)
         }
     }
 
     func overlayViewDidRequestFileSave() {
-        guard let view = overlayView,
-              let raw = view.captureSelectedRegion() else { return }
+        guard let raw = overlayView?.captureSelectedRegion() else { return }
         let image = applyPostProcessing(raw)
-        if let appDelegate = NSApp.delegate as? AppDelegate {
-            appDelegate.saveImageToPreferredDirectory(image) { [weak self] result in
-                guard let self = self else { return }
-                switch result {
-                case .success:
-                    self.autoSaveToHistoryIfNeeded(compositedImage: image)
-                    self.window?.close()
-                case .failure:
-                    break
-                }
-            }
-        } else {
-            saveImageToDirectory(image) { [weak self] result in
-                guard let self = self else { return }
-                switch result {
-                case .success:
-                    self.autoSaveToHistoryIfNeeded(compositedImage: image)
-                    self.window?.close()
-                case .failure(let error):
-                    let message = error.localizedDescription.isEmpty ? L("Save failed") : error.localizedDescription
-                    view.showOverlayError(message)
-                }
-            }
+        saveImageToDirectory(image) { [weak self] in
+            self?.autoSaveToHistoryIfNeeded(compositedImage: image)
+            self?.window?.close()
         }
     }
 
-    /// Ensure the current editor content is in screenshot history.
-    /// Creates a history entry if one doesn't exist yet, and shows the Done button.
-    private func ensureInHistory(compositedImage: NSImage) {
-        guard historyEntryID == nil, let view = overlayView else { return }
-        let annotations = view.annotations.filter { $0.isMovable }
-        let rawImage: NSImage? = annotations.isEmpty ? nil : view.captureSelectedRegionRaw()
-        // Use the returned id directly instead of assuming `add` prepends to
-        // `entries.first` — that assumption breaks if insertion order ever changes
-        // or another code path inserts concurrently.
-        let newID = ScreenshotHistory.shared.add(
-            image: compositedImage,
-            rawImage: rawImage,
-            annotations: annotations.isEmpty ? nil : annotations)
-        historyEntryID = newID
-        if historyEntryID != nil {
-            topBar?.showDoneButton()
-            topBar?.onDone = { [weak self] in self?.commitToHistory() }
-        }
-    }
-
-    private func saveImageToDirectory(
-        _ image: NSImage,
-        completion: @escaping @MainActor (Result<URL, Error>) -> Void
-    ) {
-        // 使用统一的 ImageSaveService
-        ImageSaveService.saveToDefaultDirectoryAsync(image, kind: .screenshot, completion: completion)
-    }
     func overlayViewDidRequestUpload() {
         guard let raw = overlayView?.captureSelectedRegion() else { return }
         let image = applyPostProcessing(raw)

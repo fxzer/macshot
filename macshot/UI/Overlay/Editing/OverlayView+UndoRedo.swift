@@ -69,42 +69,12 @@ extension OverlayView {
                 if !hasPendingAutoAction { showToolbars = true }
             }
             redoStack.append(.deletedBatch(items, previousSelection: previousSelection))
-        case .propertyChange(let ann, let snapshot):
-            // Undo property change — swap current state with snapshot
-            let currentSnapshot = ann.propertyChangeSnapshot()
-            ann.copyProperties(from: snapshot)
-            if ann.tool == .loupe, ann.bakedBlurNSImage == nil {
-                ann.bakeLoupe()
-            }
-            if (ann.tool == .pixelate || ann.tool == .blur), ann.bakedBlurNSImage == nil {
-                // snapshot.sourceImage may be nil (cleared to save memory); fall back to
-                // the annotation's own sourceImage or the current screenshot.
-                if ann.sourceImage == nil {
-                    ann.sourceImage = screenshotImage
-                    ann.sourceImageBounds = captureDrawRect
-                }
-                ann.bakePixelate()
-            }
-            redoStack.append(.propertyChange(annotation: ann, snapshot: currentSnapshot))
-            cachedCompositedImage = nil
-        case .imageTransform(let previousImage, _):
-            // Undo crop/flip — swap the current image with the saved one
-            let currentImage = screenshotImage?.copy() as? NSImage ?? previousImage
-            redoStack.append(.imageTransform(previousImage: currentImage, annotationOffsets: []))
-            screenshotImage = previousImage
-            // Update selectionRect to match restored image size
-            if isEditorMode {
-                selectionRect = NSRect(origin: .zero, size: previousImage.size)
-                if isInsideScrollView { frame.size = previousImage.size }
-            }
-            cachedCompositedImage = nil
-            resetZoom()
+        case .propertyChange(let annotation, let snapshot):
+            redoStack.append(restorePropertyChange(annotation, snapshot: snapshot))
+        case .imageTransform(let snapshot):
+            if let inverse = restoreImageTransform(snapshot) { redoStack.append(inverse) }
         }
-        ensureCensorAndLoupeAnnotationsBaked()
-        invalidateAnnotationCaches()
-        cachedCompositedImage = nil
-        syncToolOptionsForCurrentSelection()
-        needsDisplay = true
+        refreshAfterHistoryChange()
     }
 
     func redo() {
@@ -153,35 +123,32 @@ extension OverlayView {
             }
             clearHoverIfNeeded(items.map(\.0))
             undoStack.append(.deletedBatch(items, previousSelection: previousSelection))
-        case .propertyChange(let ann, let snapshot):
-            // Redo property change — swap again
-            let currentSnapshot = ann.propertyChangeSnapshot()
-            ann.copyProperties(from: snapshot)
-            if ann.tool == .loupe, ann.bakedBlurNSImage == nil {
-                ann.bakeLoupe()
-            }
-            if (ann.tool == .pixelate || ann.tool == .blur), ann.bakedBlurNSImage == nil {
-                // Same fallback as undo path above.
-                if ann.sourceImage == nil {
-                    ann.sourceImage = screenshotImage
-                    ann.sourceImageBounds = captureDrawRect
-                }
-                ann.bakePixelate()
-            }
-            undoStack.append(.propertyChange(annotation: ann, snapshot: currentSnapshot))
-            cachedCompositedImage = nil
-        case .imageTransform(let redoImage, _):
-            // Redo crop/flip — swap back
-            let currentImage = screenshotImage?.copy() as? NSImage ?? redoImage
-            undoStack.append(.imageTransform(previousImage: currentImage, annotationOffsets: []))
-            screenshotImage = redoImage
-            if isEditorMode {
-                selectionRect = NSRect(origin: .zero, size: redoImage.size)
-                if isInsideScrollView { frame.size = redoImage.size }
-            }
-            cachedCompositedImage = nil
-            if !isInsideScrollView { resetZoom() }
+        case .propertyChange(let annotation, let snapshot):
+            undoStack.append(restorePropertyChange(annotation, snapshot: snapshot))
+        case .imageTransform(let snapshot):
+            if let inverse = restoreImageTransform(snapshot) { undoStack.append(inverse) }
         }
+        refreshAfterHistoryChange()
+    }
+
+    private func restorePropertyChange(_ annotation: Annotation, snapshot: Annotation) -> UndoEntry {
+        let inverse = annotation.propertyChangeSnapshot()
+        annotation.copyProperties(from: snapshot)
+        if annotation.bakedBlurNSImage == nil {
+            if annotation.tool == .loupe {
+                annotation.bakeLoupe()
+            } else if annotation.tool == .pixelate || annotation.tool == .blur {
+                if annotation.sourceImage == nil {
+                    annotation.sourceImage = screenshotImage
+                    annotation.sourceImageBounds = captureDrawRect
+                }
+                annotation.bakePixelate()
+            }
+        }
+        return .propertyChange(annotation: annotation, snapshot: inverse)
+    }
+
+    private func refreshAfterHistoryChange() {
         ensureCensorAndLoupeAnnotationsBaked()
         invalidateAnnotationCaches()
         cachedCompositedImage = nil
@@ -191,18 +158,12 @@ extension OverlayView {
 
     // MARK: - Private Helpers
 
-    private func clearHoverIfNeeded(_ removed: [Annotation]) {
-        var changed = false
+    func clearHoverIfNeeded(_ removed: [Annotation]) {
         if let h = hoveredAnnotation, removed.contains(where: { $0 === h }) {
             hoveredAnnotationClearTimer?.invalidate()
             hoveredAnnotationClearTimer = nil
             hoveredAnnotation = nil
-            changed = true
         }
-        let beforeCount = selectedAnnotations.count
         selectedAnnotations.removeAll { ann in removed.contains(where: { $0 === ann }) }
-        if selectedAnnotations.count != beforeCount {
-            changed = true
-        }
     }
 }

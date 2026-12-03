@@ -301,6 +301,7 @@ extension OverlayView {
             // Convert to canvas space for annotation interactions (accounts for zoom)
             let canvasPoint = viewToCanvas(point)
             if isRotatingAnnotation, let annotation = selectedAnnotation {
+                markDocumentEdited()
                 let center = NSPoint(
                     x: annotation.boundingRect.midX, y: annotation.boundingRect.midY)
                 let currentAngle = atan2(canvasPoint.x - center.x, canvasPoint.y - center.y)
@@ -317,6 +318,7 @@ extension OverlayView {
                 return
             }
             if isResizingAnnotation, let annotation = selectedAnnotation {
+                markDocumentEdited()
                 let dx = canvasPoint.x - annotationResizeMouseStart.x
                 let dy = canvasPoint.y - annotationResizeMouseStart.y
                 let origStart = annotationResizeOrigStart
@@ -562,12 +564,12 @@ extension OverlayView {
                 overlayDelegate?.overlayViewSelectionDidChange(selectionRect)
                 cachedCompositedImage = nil
                 needsDisplay = true
-            } else if currentAnnotation != nil {
+            } else if let drawing = currentAnnotation {
                 if spaceRepositioning {
                     // Space held: reposition the whole shape
                     let dx = canvasPoint.x - spaceRepositionLast.x
                     let dy = canvasPoint.y - spaceRepositionLast.y
-                    currentAnnotation!.move(dx: dx, dy: dy)
+                    drawing.move(dx: dx, dy: dy)
                     spaceRepositionLast = canvasPoint
                 } else {
                     let p = event.pressure
@@ -584,7 +586,6 @@ extension OverlayView {
                 if let annotation = currentAnnotation,
                     toolHandlers[annotation.tool]?.requiresDisplayRefreshDuringDrag ?? true
                 {
-                    // 全量重绘：避免局部脏矩形遗漏上一帧旋转/拉伸前的位置，彻底消除箭头和线条调整角度时的扫帚状残影
                     needsDisplay = true
                 }
             }
@@ -819,6 +820,7 @@ extension OverlayView {
                         }
                     }
                 }
+                if didMoveAnnotation { markDocumentEdited() }
                 isDraggingAnnotation = false
                 didMoveAnnotation = false
                 invalidateAnnotationCaches()

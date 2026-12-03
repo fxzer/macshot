@@ -58,7 +58,10 @@ final class OverlayAppearanceState {
 extension OverlayView {
     var beautifyEnabled: Bool {
         get { appearanceState.beautifyEnabled }
-        set { appearanceState.beautifyEnabled = newValue }
+        set {
+            if appearanceState.beautifyEnabled != newValue { markDocumentEdited() }
+            appearanceState.beautifyEnabled = newValue
+        }
     }
 
     var beautifyEditorOffset: NSPoint {
@@ -68,37 +71,56 @@ extension OverlayView {
 
     var beautifyStyleIndex: Int {
         get { appearanceState.beautifyStyleIndex }
-        set { appearanceState.beautifyStyleIndex = newValue }
+        set {
+            if appearanceState.beautifyStyleIndex != newValue { markDocumentEdited() }
+            appearanceState.beautifyStyleIndex = newValue
+        }
     }
 
     var beautifyMode: BeautifyMode {
         get { appearanceState.beautifyMode }
-        set { appearanceState.beautifyMode = newValue }
+        set {
+            if appearanceState.beautifyMode != newValue { markDocumentEdited() }
+            appearanceState.beautifyMode = newValue
+        }
     }
 
     var beautifyPadding: CGFloat {
         get { appearanceState.beautifyPadding }
-        set { appearanceState.beautifyPadding = newValue }
+        set {
+            if appearanceState.beautifyPadding != newValue { markDocumentEdited() }
+            appearanceState.beautifyPadding = newValue
+        }
     }
 
     var beautifyCornerRadius: CGFloat {
         get { appearanceState.beautifyCornerRadius }
-        set { appearanceState.beautifyCornerRadius = newValue }
+        set {
+            if appearanceState.beautifyCornerRadius != newValue { markDocumentEdited() }
+            appearanceState.beautifyCornerRadius = newValue
+        }
     }
 
     var beautifyShadowRadius: CGFloat {
         get { appearanceState.beautifyShadowRadius }
-        set { appearanceState.beautifyShadowRadius = newValue }
+        set {
+            if appearanceState.beautifyShadowRadius != newValue { markDocumentEdited() }
+            appearanceState.beautifyShadowRadius = newValue
+        }
     }
 
     var beautifyBgRadius: CGFloat {
         get { appearanceState.beautifyBgRadius }
-        set { appearanceState.beautifyBgRadius = newValue }
+        set {
+            if appearanceState.beautifyBgRadius != newValue { markDocumentEdited() }
+            appearanceState.beautifyBgRadius = newValue
+        }
     }
 
     var customBeautifyBackground: NSImage? {
         get { appearanceState.customBeautifyBackground }
         set {
+            if appearanceState.customBeautifyBackground !== newValue { markDocumentEdited() }
             appearanceState.customBeautifyBackground = newValue
             cachedBeautifyBgCGImage = nil
         }
@@ -107,6 +129,7 @@ extension OverlayView {
     var beautifyBackgroundBlur: CGFloat {
         get { appearanceState.beautifyBackgroundBlur }
         set {
+            if appearanceState.beautifyBackgroundBlur != newValue { markDocumentEdited() }
             appearanceState.beautifyBackgroundBlur = newValue
             cachedBeautifyBgCGImage = nil
             prepareBeautifyBackgroundCache()
@@ -120,27 +143,42 @@ extension OverlayView {
 
     var effectsPreset: ImageEffectPreset {
         get { appearanceState.effectsPreset }
-        set { appearanceState.effectsPreset = newValue }
+        set {
+            if appearanceState.effectsPreset != newValue { markDocumentEdited() }
+            appearanceState.effectsPreset = newValue
+        }
     }
 
     var effectsBrightness: Float {
         get { appearanceState.effectsBrightness }
-        set { appearanceState.effectsBrightness = newValue }
+        set {
+            if appearanceState.effectsBrightness != newValue { markDocumentEdited() }
+            appearanceState.effectsBrightness = newValue
+        }
     }
 
     var effectsContrast: Float {
         get { appearanceState.effectsContrast }
-        set { appearanceState.effectsContrast = newValue }
+        set {
+            if appearanceState.effectsContrast != newValue { markDocumentEdited() }
+            appearanceState.effectsContrast = newValue
+        }
     }
 
     var effectsSaturation: Float {
         get { appearanceState.effectsSaturation }
-        set { appearanceState.effectsSaturation = newValue }
+        set {
+            if appearanceState.effectsSaturation != newValue { markDocumentEdited() }
+            appearanceState.effectsSaturation = newValue
+        }
     }
 
     var effectsSharpness: Float {
         get { appearanceState.effectsSharpness }
-        set { appearanceState.effectsSharpness = newValue }
+        set {
+            if appearanceState.effectsSharpness != newValue { markDocumentEdited() }
+            appearanceState.effectsSharpness = newValue
+        }
     }
 
     var effectsConfig: ImageEffectsConfig {
@@ -154,7 +192,10 @@ extension OverlayView {
 
     var effectsEnabled: Bool {
         get { appearanceState.effectsEnabled }
-        set { appearanceState.effectsEnabled = newValue }
+        set {
+            if appearanceState.effectsEnabled != newValue { markDocumentEdited() }
+            appearanceState.effectsEnabled = newValue
+        }
     }
 
     var effectsActive: Bool { effectsEnabled && !effectsConfig.isIdentity }

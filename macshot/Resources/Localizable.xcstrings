@@ -91,6 +91,76 @@
         }
       }
     },
+    "Screenshot history is disabled." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "截图历史已关闭。"
+          }
+        }
+      }
+    },
+    "Screenshot history is busy. Try again in a moment." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "截图历史正在处理积压，请稍后重试。"
+          }
+        }
+      }
+    },
+    "This screenshot changed in history. Save a separate file to keep your edits." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这张截图的历史版本已变化，请另存文件保留编辑。"
+          }
+        }
+      }
+    },
+    "Could not save screenshot history." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法保存截图历史。"
+          }
+        }
+      }
+    },
+    "Scroll capture reached the maximum safe image size." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "滚动截图已达到安全尺寸上限。"
+          }
+        }
+      }
+    },
+    "Could not store the next scroll section. The captured part was kept." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法保存下一段滚动内容，已保留前面完成的截图。"
+          }
+        }
+      }
+    },
+    "Automatic (memory limit)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动（受内存限制）"
+          }
+        }
+      }
+    },
     "Saving screenshot…" : {
       "localizations" : {
         "zh-Hans" : {

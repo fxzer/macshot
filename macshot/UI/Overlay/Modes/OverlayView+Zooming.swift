@@ -237,9 +237,7 @@ extension OverlayView {
             let croppedCG = cgOriginal.cropping(to: cgPixelRect)
         else { return }
 
-        let prevImage = originalImage.copy() as! NSImage
-        undoStack.append(.imageTransform(previousImage: prevImage, annotationOffsets: []))
-        redoStack.removeAll()
+        recordImageTransform(originalImage)
 
         let dx = selectionRect.minX - canvasRect.minX
         let dy = selectionRect.minY - canvasRect.minY
@@ -250,27 +248,41 @@ extension OverlayView {
             height: CGFloat(croppedCG.height) / pixScale)
         replaceScreenshotImage(croppedCG, size: croppedPointSize)
         selectionRect = NSRect(origin: .zero, size: croppedPointSize)
-        for ann in annotations where ann.tool == .pixelate || ann.tool == .blur || ann.tool == .loupe {
-            ann.sourceImage = nil
-            ann.bakedBlurNSImage = nil
-        }
+        invalidateSourceDependentAnnotations()
         ensureCensorAndLoupeAnnotationsBaked()
         invalidateAnnotationCaches()
         cachedCompositedImage = nil
 
         if isInsideScrollView {
             frame.size = croppedPointSize
-            enclosingScrollView?.magnification = 1.0
-            if let topBar = chromeParentView?.subviews.compactMap({ $0 as? EditorTopBarView }).first {
-                topBar.updateSizeLabel(width: croppedCG.width, height: croppedCG.height)
-                topBar.updateZoom(1.0)
-            }
-        } else {
-            resetZoom()
         }
+        syncEditorLayoutAfterImageSizeChange(
+            pixelWidth: croppedCG.width,
+            pixelHeight: croppedCG.height,
+            resetMagnification: true
+        )
         currentTool = .arrow
         requestToolbarRebuild(reason: "zoomCrop")
         needsDisplay = true
+    }
+
+    func syncEditorLayoutAfterImageSizeChange(pixelWidth: Int, pixelHeight: Int, resetMagnification: Bool) {
+        if isInsideScrollView {
+            if resetMagnification {
+                enclosingScrollView?.magnification = 1.0
+            }
+            if beautifyEnabled {
+                updateEditorFrameForBeautify()
+            }
+            if let topBar = chromeParentView?.subviews.compactMap({ $0 as? EditorTopBarView }).first {
+                topBar.updateSizeLabel(width: pixelWidth, height: pixelHeight)
+                if resetMagnification {
+                    topBar.updateZoom(1.0)
+                }
+            }
+        } else if resetMagnification {
+            resetZoom()
+        }
     }
 
     var zoomLevel: CGFloat {

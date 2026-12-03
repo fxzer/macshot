@@ -8,6 +8,45 @@
 import AppKit
 import CoreImage
 
+struct ImageTransformState {
+    let image: NSImage
+    let selection: NSRect
+    let annotations: [Annotation]
+    let geometry: [AnnotationGeometry]
+
+    struct AnnotationGeometry {
+        let annotation: Annotation
+        let start: NSPoint
+        let end: NSPoint
+        let points: [NSPoint]?
+        let anchors: [NSPoint]?
+        let control: NSPoint?
+        let loupeSource: NSPoint?
+        let rotation: CGFloat
+
+        init(_ annotation: Annotation) {
+            self.annotation = annotation
+            start = annotation.startPoint
+            end = annotation.endPoint
+            points = annotation.points
+            anchors = annotation.anchorPoints
+            control = annotation.controlPoint
+            loupeSource = annotation.loupeSourcePoint
+            rotation = annotation.rotation
+        }
+
+        func restore() {
+            annotation.startPoint = start
+            annotation.endPoint = end
+            annotation.points = points
+            annotation.anchorPoints = anchors
+            annotation.controlPoint = control
+            annotation.loupeSourcePoint = loupeSource
+            annotation.rotation = rotation
+        }
+    }
+}
+
 extension OverlayView {
 
     // MARK: - Editor Image Transforms
@@ -43,121 +82,99 @@ extension OverlayView {
         colorSamplingCGImage = cgImage
         originalCGImage = cgImage
         _loupeSourceCGImage = cgImage
+        cachedOpaqueRect = nil
         invalidateRegionSnapCache()
     }
 
-    func flipImageHorizontally() {
+    func flipImageHorizontally() { flipImage(horizontally: true) }
+
+    func flipImageVertically() { flipImage(horizontally: false) }
+
+    private func flipImage(horizontally: Bool) {
         guard let original = screenshotImage,
-            let cgImage = original.cgImage(forProposedRect: nil, context: nil, hints: nil)
-        else { return }
+              let source = original.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        let width = source.width
+        let height = source.height
+        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        guard let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: ImageRasterizer.safeRGBOutputColorSpace(for: source.colorSpace), bitmapInfo: bitmapInfo
+        ) else { return }
+        context.translateBy(x: horizontally ? CGFloat(width) : 0, y: horizontally ? 0 : CGFloat(height))
+        context.scaleBy(x: horizontally ? -1 : 1, y: horizontally ? 1 : -1)
+        context.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let flipped = context.makeImage() else { return }
 
-        let prevImage = original.copy() as! NSImage
-        undoStack.append(.imageTransform(previousImage: prevImage, annotationOffsets: []))
-        redoStack.removeAll()
-
-        let w = cgImage.width
-        let h = cgImage.height
-        let cs = ImageRasterizer.safeRGBOutputColorSpace(for: cgImage.colorSpace)
-        let bitmapInfo =
-            CGImageAlphaInfo.premultipliedFirst.rawValue
-            | CGBitmapInfo.byteOrder32Little.rawValue
-        guard
-            let ctx = CGContext(
-                data: nil, width: w, height: h,
-                bitsPerComponent: 8,
-                bytesPerRow: 0, space: cs,
-                bitmapInfo: bitmapInfo)
-        else { return }
-        ctx.translateBy(x: CGFloat(w), y: 0)
-        ctx.scaleBy(x: -1, y: 1)
-        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
-        guard let flipped = ctx.makeImage() else { return }
-
+        recordImageTransform(original)
         replaceScreenshotImage(flipped, size: original.size)
 
-        for ann in annotations {
-            ann.startPoint.x = selectionRect.minX + (selectionRect.maxX - ann.startPoint.x)
-            ann.endPoint.x = selectionRect.minX + (selectionRect.maxX - ann.endPoint.x)
-            if let cp = ann.controlPoint {
-                ann.controlPoint = NSPoint(
-                    x: selectionRect.minX + (selectionRect.maxX - cp.x), y: cp.y)
-            }
-            if let pts = ann.points {
-                ann.points = pts.map {
-                    NSPoint(x: selectionRect.minX + (selectionRect.maxX - $0.x), y: $0.y)
-                }
-            }
-            if let srcPt = ann.loupeSourcePoint {
-                ann.loupeSourcePoint = NSPoint(
-                    x: selectionRect.minX + (selectionRect.maxX - srcPt.x), y: srcPt.y)
-            }
-            if ann.tool == .pixelate || ann.tool == .blur || ann.tool == .loupe {
-                ann.sourceImage = nil
-                ann.bakedBlurNSImage = nil
+        let rect = selectionRect
+        func mirror(_ point: NSPoint) -> NSPoint {
+            horizontally
+                ? NSPoint(x: rect.minX + (rect.maxX - point.x), y: point.y)
+                : NSPoint(x: point.x, y: rect.minY + (rect.maxY - point.y))
+        }
+        for annotation in annotations {
+            annotation.startPoint = mirror(annotation.startPoint)
+            annotation.endPoint = mirror(annotation.endPoint)
+            annotation.points = annotation.points?.map(mirror)
+            annotation.anchorPoints = annotation.anchorPoints?.map(mirror)
+            annotation.controlPoint = annotation.controlPoint.map(mirror)
+            annotation.loupeSourcePoint = annotation.loupeSourcePoint.map(mirror)
+            if annotation.rotation != 0 {
+                annotation.rotation = -annotation.rotation
             }
         }
 
+        invalidateSourceDependentAnnotations()
         ensureCensorAndLoupeAnnotationsBaked()
         invalidateAnnotationCaches()
         cachedCompositedImage = nil
         needsDisplay = true
     }
 
-    func flipImageVertically() {
-        guard let original = screenshotImage,
-            let cgImage = original.cgImage(forProposedRect: nil, context: nil, hints: nil)
-        else { return }
-
-        let prevImage = original.copy() as! NSImage
-        undoStack.append(.imageTransform(previousImage: prevImage, annotationOffsets: []))
+    func recordImageTransform(_ image: NSImage) {
+        undoStack.append(.imageTransform(imageTransformState(image)))
         redoStack.removeAll()
+    }
 
-        let w = cgImage.width
-        let h = cgImage.height
-        let cs = ImageRasterizer.safeRGBOutputColorSpace(for: cgImage.colorSpace)
-        let bitmapInfo =
-            CGImageAlphaInfo.premultipliedFirst.rawValue
-            | CGBitmapInfo.byteOrder32Little.rawValue
-        guard
-            let ctx = CGContext(
-                data: nil, width: w, height: h,
-                bitsPerComponent: 8,
-                bytesPerRow: 0, space: cs,
-                bitmapInfo: bitmapInfo)
-        else { return }
-        ctx.translateBy(x: 0, y: CGFloat(h))
-        ctx.scaleBy(x: 1, y: -1)
-        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
-        guard let flipped = ctx.makeImage() else { return }
+    private func imageTransformState(_ image: NSImage) -> ImageTransformState {
+        ImageTransformState(
+            image: image,
+            selection: selectionRect,
+            annotations: annotations,
+            geometry: annotations.map { ImageTransformState.AnnotationGeometry($0) }
+        )
+    }
 
-        replaceScreenshotImage(flipped, size: original.size)
-
-        for ann in annotations {
-            ann.startPoint.y = selectionRect.minY + (selectionRect.maxY - ann.startPoint.y)
-            ann.endPoint.y = selectionRect.minY + (selectionRect.maxY - ann.endPoint.y)
-            if let cp = ann.controlPoint {
-                ann.controlPoint = NSPoint(
-                    x: cp.x, y: selectionRect.minY + (selectionRect.maxY - cp.y))
-            }
-            if let pts = ann.points {
-                ann.points = pts.map {
-                    NSPoint(x: $0.x, y: selectionRect.minY + (selectionRect.maxY - $0.y))
-                }
-            }
-            if let srcPt = ann.loupeSourcePoint {
-                ann.loupeSourcePoint = NSPoint(
-                    x: srcPt.x, y: selectionRect.minY + (selectionRect.maxY - srcPt.y))
-            }
-            if ann.tool == .pixelate || ann.tool == .blur || ann.tool == .loupe {
-                ann.sourceImage = nil
-                ann.bakedBlurNSImage = nil
-            }
+    func restoreImageTransform(_ state: ImageTransformState) -> UndoEntry? {
+        guard let original = screenshotImage,
+              let pixels = state.image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let inverse = imageTransformState(original)
+        let sizeChanged = original.size != state.image.size
+        let removed = annotations.filter { current in
+            !state.annotations.contains(where: { $0 === current })
         }
+        replaceScreenshotImage(pixels, size: state.image.size)
+        selectionRect = state.selection
+        if isInsideScrollView { frame.size = state.image.size }
+        annotations = state.annotations
+        state.geometry.forEach { $0.restore() }
+        if !removed.isEmpty { clearHoverIfNeeded(removed) }
+        invalidateSourceDependentAnnotations()
+        syncEditorLayoutAfterImageSizeChange(
+            pixelWidth: pixels.width,
+            pixelHeight: pixels.height,
+            resetMagnification: sizeChanged
+        )
+        return .imageTransform(inverse)
+    }
 
-        ensureCensorAndLoupeAnnotationsBaked()
-        invalidateAnnotationCaches()
-        cachedCompositedImage = nil
-        needsDisplay = true
+    func invalidateSourceDependentAnnotations() {
+        for annotation in annotations where annotation.tool == .pixelate || annotation.tool == .blur || annotation.tool == .loupe {
+            annotation.sourceImage = nil
+            annotation.bakedBlurNSImage = nil
+        }
     }
 
     /// Add a captured image as a draggable stamp annotation, placed below the current canvas.
@@ -166,6 +183,7 @@ extension OverlayView {
         let imgW = newImage.size.width
         let imgH = newImage.size.height
         let placeY = -imgH
+        let beforeState = screenshotImage.map { imageTransformState($0) }
 
         let ann = Annotation(
             tool: .stamp,
@@ -176,14 +194,18 @@ extension OverlayView {
         ann.stampImage = newImage
 
         annotations.append(ann)
-        undoStack.append(.added(ann))
-        redoStack.removeAll()
         cachedCompositedImage = nil
 
         currentTool = .select
         selectedAnnotation = ann
 
-        expandCanvasToFitAnnotations()
+        // 将新增贴图与画布扩展合并为单条原子撤销记录，避免撤销一次留下画布外孤儿贴图。
+        if expandCanvasToFitAnnotations(recordUndo: false), let beforeState {
+            undoStack.append(.imageTransform(beforeState))
+        } else {
+            undoStack.append(.added(ann))
+        }
+        redoStack.removeAll()
         requestToolbarRebuild(reason: "imageTransform")
         needsDisplay = true
     }
@@ -191,13 +213,14 @@ extension OverlayView {
     /// Resizes the canvas to tightly fit the original image content plus all annotations.
     /// Grows or shrinks as needed. Shifts everything so origin stays at (0,0).
     /// Only runs the expensive pixel scan when add-capture stamps are present.
-    func expandCanvasToFitAnnotations() {
+    @discardableResult
+    func expandCanvasToFitAnnotations(recordUndo: Bool = true) -> Bool {
         guard isEditorMode, let original = screenshotImage,
             let oldCG = original.cgImage(forProposedRect: nil, context: nil, hints: nil)
-        else { return }
+        else { return false }
 
         let hasImageStamps = annotations.contains { $0.tool == .stamp && $0.stampImage != nil }
-        guard hasImageStamps else { return }
+        guard hasImageStamps else { return false }
 
         let scale = CGFloat(oldCG.width) / original.size.width
 
@@ -230,7 +253,7 @@ extension OverlayView {
             && abs(maxX - selectionRect.width) < 1
             && abs(maxY - selectionRect.height) < 1
         {
-            return
+            return false
         }
 
         let newPtW = targetRect.width
@@ -246,7 +269,7 @@ extension OverlayView {
             data: nil, width: newPxW, height: newPxH,
             bitsPerComponent: 8, bytesPerRow: 0, space: cs,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return }
+        ) else { return false }
 
         let drawX = (-(targetRect.origin.x * scale)).rounded()
         let drawY = (-(targetRect.origin.y * scale)).rounded()
@@ -254,19 +277,17 @@ extension OverlayView {
             oldCG,
             in: CGRect(x: drawX, y: drawY, width: CGFloat(oldCG.width), height: CGFloat(oldCG.height)))
 
-        guard let newCG = ctx.makeImage() else { return }
-        let prevImage = original.copy() as! NSImage
-        let shiftDx = -drawX / scale
-        let shiftDy = -drawY / scale
-        let offsets = annotations.map { ($0, shiftDx, shiftDy) }
-        undoStack.append(.imageTransform(previousImage: prevImage, annotationOffsets: offsets))
+        guard let newCG = ctx.makeImage() else { return false }
+        let shiftDx = drawX / scale
+        let shiftDy = drawY / scale
+        if recordUndo {
+            recordImageTransform(original)
+        }
 
         // Point size derived from pixel size keeps pixelScale(of:) exact so later
         // output renders stay pixel-aligned.
         let newPtSize = NSSize(width: CGFloat(newPxW) / scale, height: CGFloat(newPxH) / scale)
-        let newNSImage = NSImage(cgImage: newCG, size: newPtSize)
-        replaceScreenshotImage(newCG, size: newNSImage.size)
-        cachedOpaqueRect = nil
+        replaceScreenshotImage(newCG, size: newPtSize)
 
         if shiftDx != 0 || shiftDy != 0 {
             for ann in annotations {
@@ -276,15 +297,12 @@ extension OverlayView {
 
         selectionRect = NSRect(origin: .zero, size: newPtSize)
         frame.size = newPtSize
-        if shiftDx != 0 || shiftDy != 0 {
-            for ann in annotations where ann.tool == .pixelate || ann.tool == .blur || ann.tool == .loupe {
-                ann.sourceImage = nil
-                ann.bakedBlurNSImage = nil
-            }
-            ensureCensorAndLoupeAnnotationsBaked()
-            invalidateAnnotationCaches()
-        }
+        invalidateSourceDependentAnnotations()
+        ensureCensorAndLoupeAnnotationsBaked()
+        invalidateAnnotationCaches()
         cachedCompositedImage = nil
+        syncEditorLayoutAfterImageSizeChange(pixelWidth: newPxW, pixelHeight: newPxH, resetMagnification: false)
+        return true
     }
 
     /// Returns the bounding rect (in point coords) of non-transparent pixels in the image.
@@ -292,30 +310,19 @@ extension OverlayView {
     private func opaqueContentRect(of cgImage: CGImage, scale: CGFloat) -> NSRect {
         let w = cgImage.width
         let h = cgImage.height
-        guard w > 0, h > 0,
-            let data = cgImage.dataProvider?.data,
-            let ptr = CFDataGetBytePtr(data)
-        else {
-            return NSRect(x: 0, y: 0, width: CGFloat(w) / scale, height: CGFloat(h) / scale)
-        }
-
+        let full = NSRect(x: 0, y: 0, width: CGFloat(w) / scale, height: CGFloat(h) / scale)
+        guard w > 0, h > 0, cgImage.bitsPerComponent == 8, cgImage.bitsPerPixel == 32,
+              let data = cgImage.dataProvider?.data, let ptr = CFDataGetBytePtr(data) else { return full }
         let bytesPerRow = cgImage.bytesPerRow
-        let bytesPerPixel = cgImage.bitsPerPixel / 8
-        guard bytesPerPixel >= 4 else {
-            return NSRect(x: 0, y: 0, width: CGFloat(w) / scale, height: CGFloat(h) / scale)
-        }
-
-        let alphaInfo = CGImageAlphaInfo(
-            rawValue: cgImage.bitmapInfo.rawValue & CGBitmapInfo.alphaInfoMask.rawValue)
-        let alphaOffset: Int
+        let alphaInfo = cgImage.alphaInfo
+        let logicalOffset: Int
         switch alphaInfo {
-        case .premultipliedFirst, .first, .noneSkipFirst:
-            alphaOffset = 0
-        case .premultipliedLast, .last, .noneSkipLast:
-            alphaOffset = 3
-        default:
-            alphaOffset = 3
+        case .premultipliedFirst, .first: logicalOffset = 0
+        case .premultipliedLast, .last: logicalOffset = 3
+        default: return full
         }
+        let alphaOffset = cgImage.bitmapInfo.intersection(.byteOrderMask) == .byteOrder32Little
+            ? 3 - logicalOffset : logicalOffset
 
         var minRow = h
         var maxRow = 0
@@ -325,7 +332,7 @@ extension OverlayView {
         for row in 0..<h {
             let rowBase = row * bytesPerRow
             for col in 0..<w {
-                let alpha = ptr[rowBase + col * bytesPerPixel + alphaOffset]
+                let alpha = ptr[rowBase + col * 4 + alphaOffset]
                 if alpha > 0 {
                     if row < minRow { minRow = row }
                     if row > maxRow { maxRow = row }
@@ -335,9 +342,7 @@ extension OverlayView {
             }
         }
 
-        if minRow > maxRow {
-            return NSRect(x: 0, y: 0, width: CGFloat(w) / scale, height: CGFloat(h) / scale)
-        }
+        guard minRow <= maxRow else { return full }
 
         let ptMinX = CGFloat(minCol) / scale
         let ptMinY = CGFloat(h - 1 - maxRow) / scale
@@ -352,10 +357,6 @@ extension OverlayView {
             let cgImage = original.cgImage(forProposedRect: nil, context: nil, hints: nil)
         else { return }
 
-        let prevImage = original.copy() as! NSImage
-        undoStack.append(.imageTransform(previousImage: prevImage, annotationOffsets: []))
-        redoStack.removeAll()
-
         let ciImage = CIImage(cgImage: cgImage)
         guard let filter = CIFilter(name: "CIColorInvert") else { return }
         filter.setValue(ciImage, forKey: kCIInputImageKey)
@@ -366,7 +367,11 @@ extension OverlayView {
             return
         }
 
+        recordImageTransform(original)
         replaceScreenshotImage(inverted, size: original.size)
+        invalidateSourceDependentAnnotations()
+        ensureCensorAndLoupeAnnotationsBaked()
+        invalidateAnnotationCaches()
         cachedCompositedImage = nil
         needsDisplay = true
     }
