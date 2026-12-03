@@ -59,6 +59,7 @@ final class ScrollCaptureFlowCoordinator {
             controller?.updateScrollCaptureProgress(
                 stripCount: count,
                 pixelSize: coordinator.stitchedPixelSize,
+                maxHeight: coordinator.maxScrollHeight,
                 autoScrolling: coordinator.autoScrollActive
             )
         }
@@ -113,11 +114,20 @@ final class ScrollCaptureFlowCoordinator {
 
     private func handleSessionCompleted(finalImage: NSImage?) {
         let completedImage = finalImage
+        let completionNotice = scrollCaptureEngine?.completionNotice
         clearSessionState(resetOverlayState: true)
         dependencies.dismissOverlays()
 
         if let completedImage {
             dependencies.handleCompletedImage(completedImage)
+            switch completionNotice {
+            case .memoryLimit:
+                dependencies.showError(L("Scroll capture reached the maximum safe image size."))
+            case .stripUnavailable:
+                dependencies.showError(L("Could not store the next scroll section. The captured part was kept."))
+            case nil:
+                break
+            }
         } else {
             dependencies.showError(L("Scroll capture failed — no content was captured"))
         }

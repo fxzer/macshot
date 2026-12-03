@@ -148,7 +148,7 @@ struct CaptureSettingsView: View {
                 }
 
                 Picker(L("Max height"), selection: $scrollMaxHeight) {
-                    Text(L("Unlimited")).tag(0)
+                    Text(L("Automatic (memory limit)")).tag(0)
                     Text("10,000 px").tag(10000)
                     Text("30,000 px").tag(30000)
                     Text("50,000 px").tag(50000)

@@ -8,12 +8,10 @@ import Vision
 ///
 /// - **`CGWindowListCreateImage`** for on-demand frame capture — each grab is a
 ///   complete, compositor-finished snapshot. No stream management, no stale frames.
-/// - **Raw pixel byte comparison** — two consecutive identical pixel buffers
-///   = content has truly stopped rendering. Zero tolerance, no false positives.
+/// - 8×8 原生像素分块哈希用于停稳判定，全尺寸图像用于配准和输出。
 /// - **Timer-driven `captureAndCompare`** on a dedicated serial queue — consistent
 ///   timing, no main-thread contention.
-/// - **Incremental stitching** — retain only accepted strips, then flatten once.
-///   after each match, keeping memory bounded (no storing all raw strips).
+/// - 内存超出条带预算后改存无损 LZ4 临时像素块，完成时拼接一次。
 /// - **Vision-only offset detection** — `VNTranslationalImageRegistrationRequest`
 ///   for pixel-precise scroll offset measurement.
 /// - **`matchNotFoundCount`** tracking — surfaces errors to the user via callbacks
@@ -42,6 +40,8 @@ final class ScrollCaptureEngine {
     private(set) var sessionState: SessionState = .idle
     var isActive: Bool { sessionState == .active }
     private(set) var frozenTopHeight: CGFloat = 0
+    enum CompletionNotice { case memoryLimit, stripUnavailable }
+    private(set) var completionNotice: CompletionNotice?
 
     /// Current estimated total height of the final image (points).
     var estimatedTotalHeight: CGFloat {
@@ -63,7 +63,8 @@ final class ScrollCaptureEngine {
 
     private var autoScrollEnabled: Bool = false
     private var autoScrollSpeed: Int = 3
-    private var maxScrollHeight: Int = 30000
+    private(set) var maxScrollHeight: Int = 30000
+    private var constrainedByMemory = false
     private var frozenDetectionEnabled: Bool = true
 
     // MARK: - Private
@@ -91,9 +92,6 @@ final class ScrollCaptureEngine {
     // Match tracking
     private var matchNotFoundCount: Int = 0
     private let maxMatchNotFound: Int = 8  // stop after 8 consecutive failures
-    private var hasScrolledOnce: Bool = false
-    private var consecutiveZeroShifts: Int = 0
-    private let maxZeroShiftsBeforeStop: Int = 6
 
     // Scroll monitors (for manual scroll).
     // `nonisolated(unsafe)`: written only on MainActor; deinit (last reference
@@ -181,7 +179,10 @@ final class ScrollCaptureEngine {
         }
 
         shotA = firstFrame
-        let height = maxScrollHeight > 0 ? min(firstFrame.height, maxScrollHeight) : firstFrame.height
+        let safeHeight = ScrollCaptureStrip.maximumHeight(width: firstFrame.width)
+        constrainedByMemory = maxScrollHeight <= 0 || maxScrollHeight > safeHeight
+        maxScrollHeight = constrainedByMemory ? safeHeight : maxScrollHeight
+        let height = min(firstFrame.height, maxScrollHeight)
         guard let firstStrip = await makeStrip(from: firstFrame, rows: height, initial: true) else {
             guard sessionState == .preparing else { return }
             sessionState = .stopped
@@ -197,8 +198,6 @@ final class ScrollCaptureEngine {
         rightMarginPx = 0
         rightMarginDetected = false
         matchNotFoundCount = 0
-        hasScrolledOnce = false
-        consecutiveZeroShifts = 0
         frozenTopHeight = 0
         stripCount = 1
 
@@ -219,7 +218,7 @@ final class ScrollCaptureEngine {
     func stopSession() {
         guard sessionState == .preparing || isActive else { return }
         let wasPreparing = sessionState == .preparing
-        if !autoScrollActive && !reachedHeightLimit {
+        if !autoScrollActive && !reachedHeightLimit && completionNotice == nil {
             manualSettlement.finishScrolling()
         } else {
             manualSettlement.cancel()
@@ -252,12 +251,14 @@ final class ScrollCaptureEngine {
         guard sessionState == .finishing, finishTask == nil else { return }
         let parts = strips
         let size = stitchedPixelSize
+        if reachedHeightLimit && constrainedByMemory { completionNotice = .memoryLimit }
         finishTask = Task { [weak self] in
             guard let self else { return }
             let image = await renderStrips(parts, size: size, isPreview: false)
             guard sessionState == .finishing, !Task.isCancelled else { return }
             sessionState = .stopped
             strips.removeAll()
+            shotA = nil
             let final = image.map {
                 NSImage(cgImage: $0, size: CGSize(width: size.width / self.backingScale, height: size.height / self.backingScale))
             }
@@ -275,6 +276,7 @@ final class ScrollCaptureEngine {
         pendingCaptureTask?.cancel()
         finishTask?.cancel()
         strips.removeAll()
+        shotA = nil
     }
 
     private var reachedHeightLimit: Bool {
@@ -374,38 +376,32 @@ final class ScrollCaptureEngine {
         return fallback
     }
 
-    /// Captures a settled frame: grabs frames until two consecutive raw pixel buffers
-    /// match byte-for-byte. Used for initial capture and manual scroll mode.
     private func captureSettledFrame() async -> CGImage? {
-        var previousPixelData: Data? = nil
-        var previousCG: CGImage? = nil
-        var waitNs: UInt64 = 10_000_000  // 10ms
-
+        let preparing = sessionState == .preparing
+        var previous: ScrollCaptureFrameSignature?
+        var lastFrame: CGImage?
+        var delay: UInt64 = 12_000_000
         for _ in 0..<30 {
-            guard sessionState == .preparing else { return nil }
-            guard let cg = await captureFrame() else {
-                try? await Task.sleep(nanoseconds: 30_000_000)
-                continue
+            guard !Task.isCancelled, (preparing ? sessionState == .preparing : canProcessAcceptedFrame) else { return nil }
+            if let frame = await captureFrame() {
+                lastFrame = frame
+                let signature = await frameSignature(for: frame)
+                if let signature, let previous, signature.isStable(comparedTo: previous) {
+                    return frame
+                }
+                previous = signature
             }
-
-            let pixelData = await extractPixelData(from: cg)
-            guard let currentData = pixelData else {
-                try? await Task.sleep(nanoseconds: waitNs)
-                waitNs = min(waitNs * 3 / 2, 80_000_000)
-                continue
-            }
-
-            if let prevData = previousPixelData, currentData == prevData {
-                return cg
-            }
-
-            previousPixelData = currentData
-            previousCG = cg
-            try? await Task.sleep(nanoseconds: waitNs)
-            waitNs = min(waitNs * 3 / 2, 80_000_000)
+            try? await Task.sleep(nanoseconds: delay)
+            delay = min(delay * 3 / 2, 80_000_000)
         }
+        // 初始图没有可配准的前帧，允许使用最后一张有效截图。
+        return preparing ? lastFrame : nil
+    }
 
-        return previousCG
+    private func frameSignature(for image: CGImage) async -> ScrollCaptureFrameSignature? {
+        await withCheckedContinuation { continuation in
+            captureQueue.async { continuation.resume(returning: ScrollCaptureFrameSignature(image)) }
+        }
     }
 
     // MARK: - Auto-scroll
@@ -486,101 +482,44 @@ final class ScrollCaptureEngine {
         }
     }
 
-    /// The core capture-and-compare cycle.
-    /// Waits for pixel-perfect settlement via raw pixel byte comparison, then computes
-    /// the scroll offset via Vision and merges new content into the accumulated image.
-    /// Returns true if a match was found, false if no shift detected.
     private func captureAndCompare(manualSettlement: Bool = false) async -> Bool {
-        // Initial delay for scroll animation to begin
-        try? await Task.sleep(nanoseconds: 50_000_000)  // 50ms
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        guard let currentFrame = await captureSettledFrame(), canProcessAcceptedFrame else { return false }
+        return await matchAndAppend(currentFrame, allowSmallShift: manualSettlement || sessionState == .finishing)
+    }
 
-        // Wait for settlement: poll frames until two consecutive pixel buffers match
-        var previousPixelData: Data? = nil
-        var settledCG: CGImage? = nil
-        var waitNs: UInt64 = 12_000_000
-
-        for _ in 0..<30 {
-            guard canProcessAcceptedFrame else { return false }
-
-            guard let cg = await captureFrame() else {
-                try? await Task.sleep(nanoseconds: 30_000_000)
-                continue
-            }
-
-            let pixelData = await extractPixelData(from: cg)
-            guard let currentData = pixelData else {
-                try? await Task.sleep(nanoseconds: waitNs)
-                waitNs = min(waitNs * 3 / 2, 80_000_000)
-                continue
-            }
-
-            if let prevData = previousPixelData, currentData == prevData {
-                settledCG = cg
-                break
-            }
-
-            previousPixelData = currentData
-            try? await Task.sleep(nanoseconds: waitNs)
-            waitNs = min(waitNs * 3 / 2, 80_000_000)
-        }
-
-        guard let currentFrame = settledCG else { return false }
-        guard let previousFrame = shotA else {
-            shotA = currentFrame
-            return false
-        }
-
-        // Scrollbar detection (once)
+    private func matchAndAppend(_ current: CGImage, allowSmallShift: Bool) async -> Bool {
+        guard canProcessAcceptedFrame, let previous = shotA, current.width == previous.width,
+              current.height == previous.height else { return false }
         if !rightMarginDetected {
-            await detectRightMargin(current: currentFrame, previous: previousFrame)
+            await detectRightMargin(current: current, previous: previous)
         }
-
-        // Compute offset via Vision
-        guard let offset = await visionShift(current: currentFrame, previous: previousFrame) else {
-            shotA = currentFrame
-            consecutiveZeroShifts += 1
-            if !manualSettlement && hasScrolledOnce && consecutiveZeroShifts >= maxZeroShiftsBeforeStop {
-                stopSession()
-            }
-            return false
-        }
-
-        let offsetPx = Int(round(offset))
-        guard offsetPx > 0 else {
-            shotA = currentFrame
-            return false
-        }
-
-        // Need minimum shift to avoid noise
-        let minShift = manualSettlement || sessionState == .finishing ? 1 : max(1, currentFrame.height / 10)
-        if offsetPx < minShift {
-            // Don't update shotA — let shifts accumulate
-            return false
-        }
-
-        consecutiveZeroShifts = 0
-        hasScrolledOnce = true
-
-        // Header detection (first few frames)
+        guard let offset = await visionShift(current: current, previous: previous), offset.isFinite,
+              offset > 0, offset <= CGFloat(current.height) else { return false }
+        let rows = Int(round(offset))
+        let minimum = allowSmallShift ? 1 : max(1, current.height / 10)
+        // 未匹配的帧不能取代基准，否则下一次成功会漏掉中间尚未拼接的内容。
+        guard rows >= minimum else { return false }
         if frozenDetectionEnabled && !headerDetectionDone {
-            await detectHeader(current: currentFrame, previous: previousFrame, shiftPx: offsetPx)
+            await detectHeader(current: current, previous: previous, shiftPx: rows)
         }
-
-        // Append the accepted strip in order.
-        guard await appendStrip(from: currentFrame, offset: offsetPx) else { return false }
-        shotA = currentFrame
-
+        guard await appendStrip(from: current, offset: rows) else { return false }
+        if canProcessAcceptedFrame { shotA = current }
         return true
     }
 
     private func appendStrip(from frame: CGImage, offset: Int) async -> Bool {
         let currentHeight = Int(stitchedPixelSize.height)
-        let availableRows = maxScrollHeight > 0 ? maxScrollHeight - currentHeight : offset
+        let availableRows = maxScrollHeight - currentHeight
         let rows = min(offset, availableRows)
         guard canProcessAcceptedFrame, rows > 0, offset <= frame.height,
-              frame.width == Int(stitchedPixelSize.width),
-              let strip = await makeStrip(from: frame, rows: rows, offset: offset),
-              canProcessAcceptedFrame else { return false }
+              frame.width == Int(stitchedPixelSize.width) else { return false }
+        guard let strip = await makeStrip(from: frame, rows: rows, offset: offset) else {
+            completionNotice = .stripUnavailable
+            if isActive { stopSession() }
+            return false
+        }
+        guard canProcessAcceptedFrame else { return false }
         strips.append(strip)
         stitchedPixelSize.height += CGFloat(rows)
         stripCount = strips.count
@@ -594,9 +533,11 @@ final class ScrollCaptureEngine {
     }
 
     private func makeStrip(from frame: CGImage, rows: Int, offset: Int = 0, initial: Bool = false) async -> ScrollCaptureStrip? {
-        await withCheckedContinuation { continuation in
+        let inMemoryRows = ScrollCaptureStrip.inMemoryRows(width: frame.width)
+        let useDisk = Int(stitchedPixelSize.height) + rows > inMemoryRows
+        return await withCheckedContinuation { continuation in
             captureQueue.async {
-                continuation.resume(returning: ScrollCaptureStrip.make(from: frame, rows: rows, offset: offset, initial: initial))
+                continuation.resume(returning: ScrollCaptureStrip.make(from: frame, rows: rows, offset: offset, initial: initial, useDisk: useDisk))
             }
         }
     }
@@ -673,41 +614,9 @@ final class ScrollCaptureEngine {
         }
     }
 
-    /// Immediate frame grab + process during active scrolling. No TIFF settlement —
-    /// just captures whatever is on screen right now and tries to stitch it.
     private func grabAndProcess() async {
-        guard let currentFrame = await captureFrame(), canProcessAcceptedFrame else { return }
-        guard let previousFrame = shotA else {
-            shotA = currentFrame
-            return
-        }
-
-        if !rightMarginDetected {
-            await detectRightMargin(current: currentFrame, previous: previousFrame)
-        }
-
-        guard let offset = await visionShift(current: currentFrame, previous: previousFrame) else {
-            shotA = currentFrame
-            return
-        }
-
-        let offsetPx = Int(round(offset))
-        guard offsetPx > 0 else {
-            shotA = currentFrame
-            return
-        }
-
-        let minShift = currentFrame.height / 10
-        if offsetPx < minShift { return }
-
-        hasScrolledOnce = true
-        consecutiveZeroShifts = 0
-
-        if frozenDetectionEnabled && !headerDetectionDone {
-            await detectHeader(current: currentFrame, previous: previousFrame, shiftPx: offsetPx)
-        }
-
-        if await appendStrip(from: currentFrame, offset: offsetPx) { shotA = currentFrame }
+        guard let frame = await captureFrame() else { return }
+        _ = await matchAndAppend(frame, allowSmallShift: sessionState == .finishing)
     }
 
     // MARK: - Vision shift detection
@@ -742,21 +651,6 @@ final class ScrollCaptureEngine {
                     return
                 }
                 cont.resume(returning: obs.alignmentTransform.ty)
-            }
-        }
-    }
-
-    /// Extract raw pixel data as `Data` for byte-level comparison.
-    /// Runs the extraction on `captureQueue` to avoid blocking the main thread.
-    private func extractPixelData(from image: CGImage) async -> Data? {
-        await withCheckedContinuation { cont in
-            captureQueue.async {
-                guard let provider = image.dataProvider,
-                      let cfData = provider.data else {
-                    cont.resume(returning: nil)
-                    return
-                }
-                cont.resume(returning: cfData as Data)
             }
         }
     }

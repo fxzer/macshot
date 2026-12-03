@@ -64,7 +64,7 @@ enum ImageRasterizer {
     /// Returns an 8-bit RGBA CGContext-compatible RGB color space.
     /// Filters out extended/linear/CMYK/Gray color spaces that make 8-bit `CGContext` return nil
     /// or desaturate colored annotations into grayscale.
-    static func safeRGBOutputColorSpace(for source: CGColorSpace?) -> CGColorSpace {
+    nonisolated static func safeRGBOutputColorSpace(for source: CGColorSpace?) -> CGColorSpace {
         let p3 = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
         let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         guard let source else { return srgb }
