@@ -234,7 +234,7 @@ macshot 需要 **屏幕录制** 权限。首次截图时 macOS 会提示您授�
 
 ## 系统要求
 
-macOS 12.3 (Monterey) 或更高版本。
+macOS 13.0 (Ventura) 或更高版本。
 
 ## 许可证
 
