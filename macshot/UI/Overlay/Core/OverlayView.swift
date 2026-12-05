@@ -9,6 +9,7 @@ class OverlayView: NSView {
     weak var overlayDelegate: OverlayViewDelegate?
     var onFirstFrameDrawn: (() -> Void)?
     var hasEmittedFirstFrame = false
+    weak var captureBackdropView: OverlayBackdropView?
     let interactionState = OverlayInteractionState()
     let toolState = OverlayToolState()
     let toolbarState = OverlayToolbarState()

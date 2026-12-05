@@ -113,7 +113,15 @@ class OverlayWindowController {
         view.autoresizingMask = [.width, .height]
         view.overlayDelegate = self
 
-        window.contentView = view
+        let container = NSView(frame: view.frame)
+        let backdrop = OverlayBackdropView(frame: container.bounds)
+        backdrop.autoresizingMask = [.width, .height]
+        view.captureBackdropView = backdrop
+        view.wantsLayer = true
+        view.layerContentsRedrawPolicy = .onSetNeedsDisplay
+        container.addSubview(backdrop)
+        container.addSubview(view)
+        window.contentView = container
         self.overlayWindow = window
         self.overlayView = view
         view.onFirstFrameDrawn = { [weak self] in
@@ -173,7 +181,8 @@ class OverlayWindowController {
             metadata: "screen=\(screen.localizedName)"
         )
         guard let window = overlayWindow else { return }
-        // 透明占位窗口先呈现；截图就绪后由 makeKey() 绘制背景，再接管输入。
+        // 排序窗口前先准备底图图层，首帧绘制后才接管输入。
+        overlayView?.updateCaptureBackdrop()
         overlayView?.needsDisplay = true
 
         // Prepare color sampling image BEFORE showing the window to avoid blocking first frame

@@ -7,7 +7,11 @@ extension OverlayView {
         guard let context = NSGraphicsContext.current else { return }
 
         let drawT0 = CFAbsoluteTimeGetCurrent()
-        drawOverlayBackdrop(in: context)
+        if isEditorMode {
+            drawEditorBackground(context: context)
+        } else {
+            updateCaptureBackdrop()
+        }
         let backdropMs = (CFAbsoluteTimeGetCurrent() - drawT0) * 1000
         drawWindowSnapHighlight()
         drawRegionSnapHighlight()
@@ -47,52 +51,26 @@ extension OverlayView {
         }
     }
 
-    private func drawOverlayBackdrop(in context: NSGraphicsContext) {
-        if isEditorMode {
-            drawEditorBackground(context: context)
-        } else if isScrollCapturing {
-            context.cgContext.clear(bounds)
-        } else {
-            if suppressBackdropUntilCapture && screenshotImage == nil {
-                context.cgContext.clear(bounds)
-                return
-            }
-            if let image = displayCGImage {
-                // 直接绘制已捕获的像素，省去 NSImage 首次绘制时的惰性缓存构建。
-                context.cgContext.saveGState()
-                context.cgContext.setBlendMode(.copy)
-                context.cgContext.draw(image, in: bounds)
-                context.cgContext.restoreGState()
-            } else if let image = screenshotImage {
-                image.draw(in: bounds, from: .zero, operation: .copy, fraction: 1.0)
-            }
-
-            // Optimization: Punch out selectionRect (and remoteSelectionRect) using even-odd
-            // fill when not zoomed, so the underlying screenshot shows through at 100% directly.
-            // This eliminates the redundant second full-screen image.draw() call per frame
-            // during selection drag / resize.
-            let maskPath = NSBezierPath(rect: bounds)
-            let isZoomed = zoomLevel != 1.0 || zoomAnchorCanvas != .zero || zoomAnchorView != .zero
-            if !isZoomed {
-                if state != .idle && selectionRect.width >= 1 && selectionRect.height >= 1 {
-                    maskPath.appendRect(selectionRect)
-                    maskPath.windingRule = .evenOdd
-                } else if state == .idle, canHoverRegionSnap,
-                          let regionRect = hoveredRegionRect,
-                          regionRect.width >= 1, regionRect.height >= 1
-                {
-                    // 区域识别悬停时同步挖空遮罩，让命中的封面/卡片直接以 100% 亮度呈现，边界一目了然。
-                    maskPath.appendRect(regionRect)
-                    maskPath.windingRule = .evenOdd
-                }
-                if remoteSelectionRect.width >= 1 && remoteSelectionRect.height >= 1 {
-                    maskPath.appendRect(remoteSelectionRect)
-                    maskPath.windingRule = .evenOdd
-                }
-            }
-            NSColor.black.withAlphaComponent(0.45).setFill()
-            maskPath.fill()
+    func updateCaptureBackdrop() {
+        guard let backdrop = captureBackdropView else { return }
+        guard !suppressBackdropUntilCapture, !isScrollCapturing, let image = displayCGImage else {
+            backdrop.update(image: nil, cutouts: [])
+            return
         }
+
+        var cutouts: [CGRect] = []
+        if zoomLevel == 1.0 && zoomAnchorCanvas == .zero && zoomAnchorView == .zero {
+            if state != .idle && selectionRect.width >= 1 && selectionRect.height >= 1 {
+                cutouts.append(selectionRect)
+            } else if state == .idle, canHoverRegionSnap, let regionRect = hoveredRegionRect,
+                      regionRect.width >= 1, regionRect.height >= 1 {
+                cutouts.append(regionRect)
+            }
+            if remoteSelectionRect.width >= 1 && remoteSelectionRect.height >= 1 {
+                cutouts.append(remoteSelectionRect)
+            }
+        }
+        backdrop.update(image: image, cutouts: cutouts)
     }
 
     private func drawRemoteSelectionIfNeeded(in context: NSGraphicsContext) {
@@ -118,12 +96,6 @@ extension OverlayView {
 
     private func drawActiveSelectionIfNeeded(in context: NSGraphicsContext) {
         guard state != .idle, selectionRect.width >= 1, selectionRect.height >= 1 else { return }
-
-        if isScrollCapturing {
-            context.saveGraphicsState()
-            context.cgContext.clear(selectionRect)
-            context.restoreGraphicsState()
-        }
 
         let isZoomed = zoomLevel != 1.0 || zoomAnchorCanvas != .zero || zoomAnchorView != .zero
         if shouldClipSelectionImage() && isZoomed {
