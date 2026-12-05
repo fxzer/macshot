@@ -149,15 +149,6 @@ extension OverlayView {
                 }
             }
 
-            // Crop tool drag (use canvas coords so it aligns with the image)
-            if currentTool == .crop && pointIsInSelection(point) {
-                isCropDragging = true
-                cropDragStart = viewToCanvas(point)
-                cropDragRect = .zero
-                needsDisplay = true
-                return
-            }
-
             // Color sampler works anywhere on the screenshot, not just inside selection
             if currentTool == .colorSampler {
                 let canvasPoint = viewToCanvas(point)
@@ -167,7 +158,7 @@ extension OverlayView {
 
             // Snipaste-style: drag selection area when clicking inside selection but not on any annotation
             // This allows moving the selection without clicking the move button
-            if pointIsInSelection(point) && currentTool != .crop {
+            if pointIsInSelection(point) {
                 if currentTool == .select, handleSelectionChromePriorityClick(at: point) {
                     return
                 }
@@ -190,7 +181,7 @@ extension OverlayView {
 
             // Start annotation (convert to canvas space for zoom).
             // Require the click to be inside the selection rectangle.
-            if currentTool != .crop && pointIsInSelection(point) {
+            if pointIsInSelection(point) {
                 let canvasPoint = viewToCanvas(point)
                 startAnnotation(at: canvasPoint)
                 return
@@ -261,24 +252,6 @@ extension OverlayView {
             remoteSelectionRect = clipped.isEmpty ? .zero : clipped
             // Update primary + other screens
             overlayDelegate?.overlayViewRemoteSelectionDidChange(newRect)
-            needsDisplay = true
-            return
-        }
-
-        // Crop drag update (in canvas coords)
-        if isCropDragging {
-            let canvasPt = viewToCanvas(point)
-            let clampedPoint = NSPoint(
-                x: max(selectionRect.minX, min(canvasPt.x, selectionRect.maxX)),
-                y: max(selectionRect.minY, min(canvasPt.y, selectionRect.maxY))
-            )
-            let origin = NSPoint(
-                x: min(cropDragStart.x, clampedPoint.x), y: min(cropDragStart.y, clampedPoint.y))
-            cropDragRect = NSRect(
-                origin: origin,
-                size: NSSize(
-                    width: abs(clampedPoint.x - cropDragStart.x),
-                    height: abs(clampedPoint.y - cropDragStart.y)))
             needsDisplay = true
             return
         }
@@ -608,18 +581,6 @@ extension OverlayView {
             isResizingRemoteSelection = false
             remoteResizeHandle = .none
             overlayDelegate?.overlayViewRemoteSelectionDidFinish(remoteSelectionFullRect)
-            return
-        }
-
-        // Crop commit
-        if isCropDragging {
-            isCropDragging = false
-            let rect = cropDragRect
-            cropDragRect = .zero
-            if rect.width > 4 && rect.height > 4 {
-                commitCrop(viewRect: rect)
-            }
-            needsDisplay = true
             return
         }
 

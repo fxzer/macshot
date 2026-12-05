@@ -332,29 +332,4 @@ extension OverlayView {
 
         return CGSize(width: result.size.width / scale, height: result.size.height / scale)
     }
-
-    func drawCropPreview() {
-        let dimColor = NSColor.black.withAlphaComponent(0.4)
-        dimColor.setFill()
-        NSBezierPath(
-            rect: NSRect(
-                x: selectionRect.minX, y: cropDragRect.maxY,
-                width: selectionRect.width, height: selectionRect.maxY - cropDragRect.maxY)
-        ).fill()
-        NSBezierPath(
-            rect: NSRect(
-                x: selectionRect.minX, y: selectionRect.minY,
-                width: selectionRect.width, height: cropDragRect.minY - selectionRect.minY)
-        ).fill()
-        NSBezierPath(
-            rect: NSRect(
-                x: selectionRect.minX, y: cropDragRect.minY,
-                width: cropDragRect.minX - selectionRect.minX, height: cropDragRect.height)
-        ).fill()
-        NSBezierPath(
-            rect: NSRect(
-                x: cropDragRect.maxX, y: cropDragRect.minY,
-                width: selectionRect.maxX - cropDragRect.maxX, height: cropDragRect.height)
-        ).fill()
-    }
 }

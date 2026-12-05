@@ -4,6 +4,8 @@ import Cocoa
 /// NSScrollView handles zoom, pan, centering, momentum.
 class EditorView: OverlayView {
 
+    var cropSelection: EditorCropSelection?
+
     override var isEditorMode: Bool { true }
     override var isInsideScrollView: Bool { true }
 
@@ -83,7 +85,7 @@ class EditorView: OverlayView {
             return
         }
         let point = convert(event.locationInWindow, from: nil)
-        if pointIsInSelection(point) {
+        if cropSelection != nil || pointIsInSelection(point) {
             super.mouseMoved(with: event)
         } else {
             cursorVisualMode = .system

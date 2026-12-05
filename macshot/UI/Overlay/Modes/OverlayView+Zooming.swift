@@ -208,44 +208,34 @@ extension OverlayView {
 
     // MARK: - Crop
 
-    /// Crop the screenshot to `viewRect` (canvas-space, within selectionRect),
-    /// translate all annotations accordingly, and reset zoom.
-    func commitCrop(viewRect: NSRect) {
+    /// 以原始像素裁剪，并按实际裁剪边界移动标注。
+    func commitCrop(viewRect: NSRect) -> Bool {
         guard let originalImage = screenshotImage,
-            let cgOriginal = originalImage.cgImage(forProposedRect: nil, context: nil, hints: nil)
-        else { return }
+              let source = originalImage.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              !selectionRect.isEmpty else { return false }
 
-        let canvasRect = viewRect
-        let pointsW = originalImage.size.width
-        let pixScale = CGFloat(cgOriginal.width) / pointsW
-
-        let normX = (canvasRect.minX - selectionRect.minX) / selectionRect.width
-        let normY = (canvasRect.minY - selectionRect.minY) / selectionRect.height
-        let normW = canvasRect.width / selectionRect.width
-        let normH = canvasRect.height / selectionRect.height
-
-        let cgW = CGFloat(cgOriginal.width)
-        let cgH = CGFloat(cgOriginal.height)
-        let cgPixelRect = CGRect(
-            x: max(0, normX * cgW),
-            y: max(0, (1.0 - normY - normH) * cgH),
-            width: min(normW * cgW, cgW - max(0, normX * cgW)),
-            height: min(normH * cgH, cgH - max(0, (1.0 - normY - normH) * cgH))
-        )
-
-        guard cgPixelRect.width > 0, cgPixelRect.height > 0,
-            let croppedCG = cgOriginal.cropping(to: cgPixelRect)
-        else { return }
+        let canvasRect = viewRect.intersection(selectionRect)
+        guard !canvasRect.isEmpty else { return false }
+        let scaleX = CGFloat(source.width) / selectionRect.width
+        let scaleY = CGFloat(source.height) / selectionRect.height
+        let left = ((canvasRect.minX - selectionRect.minX) * scaleX).rounded()
+        let right = ((canvasRect.maxX - selectionRect.minX) * scaleX).rounded()
+        let top = ((selectionRect.maxY - canvasRect.maxY) * scaleY).rounded()
+        let bottom = ((selectionRect.maxY - canvasRect.minY) * scaleY).rounded()
+        let pixels = CGRect(x: left, y: top, width: right - left, height: bottom - top)
+        guard !pixels.isEmpty else { return false }
+        if pixels.size == CGSize(width: source.width, height: source.height) { return true }
+        guard let croppedCG = source.cropping(to: pixels) else { return false }
 
         recordImageTransform(originalImage)
 
-        let dx = selectionRect.minX - canvasRect.minX
-        let dy = selectionRect.minY - canvasRect.minY
+        let dx = -left / scaleX
+        let dy = bottom / scaleY - selectionRect.height
         for ann in annotations { ann.move(dx: dx, dy: dy) }
 
         let croppedPointSize = NSSize(
-            width: CGFloat(croppedCG.width) / pixScale,
-            height: CGFloat(croppedCG.height) / pixScale)
+            width: CGFloat(croppedCG.width) / scaleX,
+            height: CGFloat(croppedCG.height) / scaleY)
         replaceScreenshotImage(croppedCG, size: croppedPointSize)
         selectionRect = NSRect(origin: .zero, size: croppedPointSize)
         invalidateSourceDependentAnnotations()
@@ -259,11 +249,11 @@ extension OverlayView {
         syncEditorLayoutAfterImageSizeChange(
             pixelWidth: croppedCG.width,
             pixelHeight: croppedCG.height,
-            resetMagnification: true
+            resetMagnification: false
         )
-        currentTool = .arrow
         requestToolbarRebuild(reason: "zoomCrop")
         needsDisplay = true
+        return true
     }
 
     func syncEditorLayoutAfterImageSizeChange(pixelWidth: Int, pixelHeight: Int, resetMagnification: Bool) {

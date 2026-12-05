@@ -5,6 +5,7 @@ import CoreImage
 /// Editor window that intercepts Cmd+Q to close itself instead of quitting the app.
 /// Uses performClose so windowShouldClose is called (triggers unsaved changes warning).
 final class EditorWindow: NSWindow {
+    weak var editorView: EditorView?
     var isSavingCapture = false
     var cancelSharePreparation: (() -> Void)?
 
@@ -30,6 +31,7 @@ final class EditorWindow: NSWindow {
             if event.type != .leftMouseDown && event.type != .leftMouseUp { return }
             if contentView?.frame.contains(event.locationInWindow) != false { return }
         }
+        if editorView?.routeCropEvent(event) == true { return }
         if event.type == .mouseMoved {
             let loc = event.locationInWindow
             let contentH = contentView?.frame.height ?? frame.height
@@ -49,7 +51,7 @@ final class EditorWindow: NSWindow {
 class DetachedEditorWindowController: NSObject, NSWindowDelegate {
 
     var window: EditorWindow?
-    var overlayView: OverlayView?
+    var overlayView: EditorView?
     var topBar: EditorTopBarView?
     private var backgroundRemovalToken: BackgroundRemovalProcessor.CancellationToken?
     private var addCaptureHandler: AddCaptureOverlayHandler?
@@ -156,6 +158,7 @@ class DetachedEditorWindowController: NSObject, NSWindowDelegate {
         // Create EditorView as the document view inside an NSScrollView
         let view = EditorView()
         self.overlayView = view
+        win.editorView = view
         view.frame = NSRect(origin: .zero, size: imgSize)
         view.autoresizingMask = []  // fixed size — scroll view handles viewport
         view.screenshotImage = image
@@ -284,7 +287,7 @@ class DetachedEditorWindowController: NSObject, NSWindowDelegate {
         guard let view = overlayView else { return true }
 
         view.commitTextFieldIfNeeded()
-        let hasChanges = view.documentRevision != savedDocumentRevision || screenshotNeverOutput
+        let hasChanges = view.documentRevision != savedDocumentRevision || view.hasPendingCrop || screenshotNeverOutput
         guard hasChanges else { return true }
 
         let alert = NSAlert()
@@ -409,7 +412,7 @@ extension DetachedEditorWindowController: OverlayViewDelegate {
     }
 
     func overlayViewDidConfirm() {
-        guard let raw = overlayView?.captureSelectedRegion() else { return }
+        guard let raw = overlayView?.captureSelectionForOutput() else { return }
         let image = applyPostProcessing(raw)
         ImageEncoder.copyToClipboard(image)
         (NSApp.delegate as? AppDelegate)?.showFloatingThumbnail(image: image)
@@ -418,7 +421,7 @@ extension DetachedEditorWindowController: OverlayViewDelegate {
     }
 
     func overlayViewDidRequestSave() {
-        guard let view = overlayView, let raw = view.captureSelectedRegion() else { return }
+        guard let raw = overlayView?.captureSelectionForOutput() else { return }
         let image = applyPostProcessing(raw)
         presentFileSave(image) { [weak self] in
             self?.autoSaveToHistoryIfNeeded(compositedImage: image)
@@ -427,7 +430,7 @@ extension DetachedEditorWindowController: OverlayViewDelegate {
     }
 
     func overlayViewDidRequestPin() {
-        guard let raw = overlayView?.captureSelectedRegion() else { return }
+        guard let raw = overlayView?.captureSelectionForOutput() else { return }
         let image = applyPostProcessing(raw)
         (NSApp.delegate as? AppDelegate)?.showPin(image: image)
         autoSaveToHistoryIfNeeded(compositedImage: image)
@@ -437,7 +440,7 @@ extension DetachedEditorWindowController: OverlayViewDelegate {
     }
 
     func overlayViewDidRequestOCR() {
-        guard let image = overlayView?.captureSelectedRegion(),
+        guard let image = overlayView?.captureSelectionForOutput(),
               let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
         let shouldShowWindow = OCRPreferences.shouldShowWindow
         let ocrID: ObjectIdentifier?
@@ -495,8 +498,7 @@ extension DetachedEditorWindowController: OverlayViewDelegate {
     }
 
     func overlayViewDidRequestQuickSave() {
-        guard let view = overlayView,
-              let raw = view.captureSelectedRegion() else { return }
+        guard let raw = overlayView?.captureSelectionForOutput() else { return }
         let image = applyPostProcessing(raw)
 
         let actions = PostCaptureActionPreferences.screenshotActions
@@ -512,7 +514,7 @@ extension DetachedEditorWindowController: OverlayViewDelegate {
     }
 
     func overlayViewDidRequestFileSave() {
-        guard let raw = overlayView?.captureSelectedRegion() else { return }
+        guard let raw = overlayView?.captureSelectionForOutput() else { return }
         let image = applyPostProcessing(raw)
         saveImageToDirectory(image) { [weak self] in
             self?.autoSaveToHistoryIfNeeded(compositedImage: image)
@@ -521,7 +523,7 @@ extension DetachedEditorWindowController: OverlayViewDelegate {
     }
 
     func overlayViewDidRequestUpload() {
-        guard let raw = overlayView?.captureSelectedRegion() else { return }
+        guard let raw = overlayView?.captureSelectionForOutput() else { return }
         let image = applyPostProcessing(raw)
         (NSApp.delegate as? AppDelegate)?.uploadImage(image)
         autoSaveToHistoryIfNeeded(compositedImage: image)
@@ -530,7 +532,7 @@ extension DetachedEditorWindowController: OverlayViewDelegate {
 
     func overlayViewDidRequestShare(anchorView: NSView?) {
         guard let window, !window.isSavingCapture, shareDelegate == nil, !sharePreparation.isPreparing,
-              let view = overlayView, let raw = view.captureSelectedRegion() else { return }
+              let view = overlayView, let raw = view.captureSelectionForOutput() else { return }
         let image = applyPostProcessing(raw)
         window.cancelSharePreparation = { [weak self] in
             self?.sharePreparation.cancel()
@@ -609,7 +611,7 @@ extension DetachedEditorWindowController: OverlayViewDelegate {
 
     @available(macOS 14.0, *)
     func overlayViewDidRequestRemoveBackground() {
-        guard let image = overlayView?.captureSelectedRegion() else { return }
+        guard let image = overlayView?.captureSelectionForOutput() else { return }
 
         // Show loading state
         overlayView?.isRemovingBackground = true

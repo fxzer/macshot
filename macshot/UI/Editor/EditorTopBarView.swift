@@ -13,6 +13,7 @@ class EditorTopBarView: NSView {
     private var zoomOutButton: NSButton!
     private var zoomInButton: NSButton!
     private var doneButton: NSButton?
+    private var cropControls: NSStackView!
     var onDone: (() -> Void)?
 
     private var tooltips: [NSButton: String] = [:]
@@ -65,6 +66,13 @@ class EditorTopBarView: NSView {
         let flipVBtn = makeButton("arrow.up.and.down.righttriangle.up.righttriangle.down", tooltip: L("Flip Vertical"), action: #selector(flipVClicked))
         let addCaptureBtn = makeButton("rectangle.badge.plus", tooltip: L("Add Capture"), action: #selector(addCaptureClicked))
 
+        let cropCancel = makeCropAction(L("Cancel"), action: #selector(cancelCropClicked))
+        let cropApply = makeCropAction(L("Crop"), action: #selector(applyCropClicked))
+        cropApply.contentTintColor = ToolbarLayout.accentColor
+        cropControls = NSStackView(views: [cropCancel, cropApply])
+        cropControls.spacing = 6
+        cropControls.isHidden = true
+
         // Zoom: − / + icons (immediate), then percentage menu (presets / fit)
         zoomOutButton = makeButton("minus.magnifyingglass", tooltip: L("Zoom Out"), action: #selector(zoomOutAction))
         zoomInButton = makeButton("plus.magnifyingglass", tooltip: L("Zoom In"), action: #selector(zoomInAction))
@@ -86,7 +94,7 @@ class EditorTopBarView: NSView {
         addSubview(border)
 
         // Layout with constraints
-        for v: NSView in [sizeLabel, cropBtn, flipHBtn, flipVBtn, addCaptureBtn, zoomOutButton, zoomInButton, zoomButton] {
+        for v: NSView in [sizeLabel, cropBtn, flipHBtn, flipVBtn, addCaptureBtn, zoomOutButton, zoomInButton, zoomButton, cropControls] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
@@ -131,6 +139,9 @@ class EditorTopBarView: NSView {
             addCaptureBtn.heightAnchor.constraint(equalToConstant: ToolbarLayout.buttonSize),
             addCaptureBtn.trailingAnchor.constraint(lessThanOrEqualTo: zoomOutButton.leadingAnchor, constant: -16),
 
+            cropControls.leadingAnchor.constraint(equalTo: addCaptureBtn.trailingAnchor, constant: 18),
+            cropControls.centerYAnchor.constraint(equalTo: centerYAnchor),
+
             border.leadingAnchor.constraint(equalTo: leadingAnchor),
             border.trailingAnchor.constraint(equalTo: trailingAnchor),
             border.bottomAnchor.constraint(equalTo: bottomAnchor),
@@ -159,6 +170,18 @@ class EditorTopBarView: NSView {
             }
         }
         return btn
+    }
+
+    private func makeCropAction(_ title: String, action: Selector) -> NSButton {
+        let button = NSButton(title: title, target: self, action: action)
+        button.bezelStyle = .recessed
+        button.font = .systemFont(ofSize: 12, weight: .medium)
+        button.contentTintColor = ToolbarLayout.iconColor
+        return button
+    }
+
+    func setCropControlsVisible(_ visible: Bool) {
+        cropControls.isHidden = !visible
     }
 
     private func makeLabel(_ text: String) -> NSTextField {
@@ -286,15 +309,30 @@ class EditorTopBarView: NSView {
     @objc private func doneClicked() { onDone?() }
 
     @objc private func cropClicked() {
-        guard let ov = overlayView else { return }
-        ov.currentTool = ov.currentTool == .crop ? .arrow : .crop
-        ov.rebuildToolbarLayout()
-        ov.needsDisplay = true
+        guard let editor = overlayView as? EditorView else { return }
+        if editor.cropSelection != nil {
+            editor.finishCrop(apply: false)
+        } else {
+            editor.currentTool = .crop
+            editor.rebuildToolbarLayout()
+        }
     }
 
-    @objc private func flipHClicked() { overlayView?.flipImageHorizontally() }
-    @objc private func flipVClicked() { overlayView?.flipImageVertically() }
-    @objc private func addCaptureClicked() { overlayView?.overlayDelegate?.overlayViewDidRequestAddCapture() }
+    @objc private func cancelCropClicked() { (overlayView as? EditorView)?.finishCrop(apply: false) }
+    @objc private func applyCropClicked() { (overlayView as? EditorView)?.finishCrop(apply: true) }
+
+    @objc private func flipHClicked() {
+        (overlayView as? EditorView)?.finishCrop(apply: false)
+        overlayView?.flipImageHorizontally()
+    }
+    @objc private func flipVClicked() {
+        (overlayView as? EditorView)?.finishCrop(apply: false)
+        overlayView?.flipImageVertically()
+    }
+    @objc private func addCaptureClicked() {
+        (overlayView as? EditorView)?.finishCrop(apply: false)
+        overlayView?.overlayDelegate?.overlayViewDidRequestAddCapture()
+    }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         if overlayView?.isSharingActive == true {

@@ -55,6 +55,10 @@ extension OverlayView {
             }
             return true
         }
+        if let editor = self as? EditorView, editor.cropSelection != nil {
+            editor.finishCrop(apply: false)
+            return true
+        }
         if !selectedAnnotations.isEmpty {
             selectedAnnotations = []
             needsDisplay = true
@@ -159,10 +163,12 @@ extension OverlayView {
             if state == .selected {
                 switch key {
                 case 6:  // Z
+                    (self as? EditorView)?.finishCrop(apply: false)
                     if event.modifierFlags.contains(.shift) { redo() }
                     else { undo() }
                     return true
                 case 16:  // Y
+                    (self as? EditorView)?.finishCrop(apply: false)
                     redo()
                     return true
                 default: break
@@ -247,7 +253,12 @@ extension OverlayView {
                     needsDisplay = true
                 }
             }
-        case 36:  // Return/Enter — quick capture using the configured post-capture actions
+        case 36, 76:  // Return / 小键盘 Enter
+            if let editor = self as? EditorView, editor.cropSelection != nil {
+                editor.finishCrop(apply: true)
+                return
+            }
+            guard event.keyCode == 36 else { break }
             if textEditView == nil, state == .selected {
                 if let active = currentAnnotation {
                     finishAnnotation(active)

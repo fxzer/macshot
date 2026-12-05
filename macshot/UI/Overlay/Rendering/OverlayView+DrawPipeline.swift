@@ -18,6 +18,9 @@ extension OverlayView {
 
         drawRemoteSelectionIfNeeded(in: context)
         drawActiveSelectionIfNeeded(in: context)
+        if let editor = self as? EditorView, editor.cropSelection != nil {
+            withCanvasGraphicsState(in: context) { editor.drawCropSelection() }
+        }
 
         if colorWheel.isVisible {
             colorWheel.draw(currentColor: currentColor)
@@ -144,36 +147,6 @@ extension OverlayView {
         drawCurrentAnnotationIfNeeded(in: context)
         autoMeasurePreview?.draw(in: context)
 
-        if isCropDragging && cropDragRect.width > 1 && cropDragRect.height > 1 {
-            drawCropPreview()
-
-            NSColor.white.setStroke()
-            let cropBorder = NSBezierPath(rect: cropDragRect)
-            cropBorder.lineWidth = 1.5
-            cropBorder.stroke()
-
-            NSColor.white.withAlphaComponent(0.3).setStroke()
-            let thirdW = cropDragRect.width / 3
-            let thirdH = cropDragRect.height / 3
-            for i in 1...2 {
-                let gridLine = NSBezierPath()
-                gridLine.move(
-                    to: NSPoint(x: cropDragRect.minX + thirdW * CGFloat(i), y: cropDragRect.minY))
-                gridLine.line(
-                    to: NSPoint(x: cropDragRect.minX + thirdW * CGFloat(i), y: cropDragRect.maxY))
-                gridLine.lineWidth = 0.5
-                gridLine.stroke()
-
-                let hLine = NSBezierPath()
-                hLine.move(
-                    to: NSPoint(x: cropDragRect.minX, y: cropDragRect.minY + thirdH * CGFloat(i)))
-                hLine.line(
-                    to: NSPoint(x: cropDragRect.maxX, y: cropDragRect.minY + thirdH * CGFloat(i)))
-                hLine.lineWidth = 0.5
-                hLine.stroke()
-            }
-        }
-
         if currentTool == .loupe && selectionRect.contains(loupeCursorPoint)
             && loupeCursorPoint != .zero
         {
@@ -262,15 +235,7 @@ extension OverlayView {
                 }
             }
 
-            if isCropDragging && cropDragRect.width > 1 && cropDragRect.height > 1 {
-                withCanvasGraphicsState(in: context) {
-                    drawCropPreview()
-                    NSColor.white.setStroke()
-                    let cropBorder = NSBezierPath(rect: cropDragRect)
-                    cropBorder.lineWidth = 1.5
-                    cropBorder.stroke()
-                }
-            }
+
         }
 
         if showEffectsPreview, let screenshot = screenshotImage {

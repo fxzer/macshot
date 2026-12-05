@@ -106,11 +106,14 @@ extension OverlayView {
 
             if newValue == .select && oldValue != .select {
                 overlayUserClosedTool = true
-            } else if newValue != .select && newValue != .loupe {
+            } else if newValue != .select && newValue != .loupe && newValue != .crop {
                 overlayUserClosedTool = false
                 overlayLastUsedTool = newValue
             }
 
+            if oldValue != newValue && (oldValue == .crop || newValue == .crop) {
+                (self as? EditorView)?.cropToolDidChange(from: oldValue)
+            }
             refreshToolCursorPreview()
         }
     }

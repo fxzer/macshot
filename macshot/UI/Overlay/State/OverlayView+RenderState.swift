@@ -7,9 +7,6 @@ final class OverlayRenderState {
     var cachedOpaqueRect: NSRect?
     var estimatedCacheMemory = 0
     var isRemovingBackground = false
-    var isCropDragging = false
-    var cropDragStart: NSPoint = .zero
-    var cropDragRect: NSRect = .zero
     var isResizingAnnotation = false
     var annotationResizeHandle: OverlayView.ResizeHandle = .none
     var annotationResizeAnchorIndex = -1
@@ -91,21 +88,6 @@ extension OverlayView {
             }
             needsDisplay = true
         }
-    }
-
-    var isCropDragging: Bool {
-        get { renderState.isCropDragging }
-        set { renderState.isCropDragging = newValue }
-    }
-
-    var cropDragStart: NSPoint {
-        get { renderState.cropDragStart }
-        set { renderState.cropDragStart = newValue }
-    }
-
-    var cropDragRect: NSRect {
-        get { renderState.cropDragRect }
-        set { renderState.cropDragRect = newValue }
     }
 
     var isResizingAnnotation: Bool {

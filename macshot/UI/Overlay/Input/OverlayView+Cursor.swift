@@ -168,6 +168,11 @@ extension OverlayView {
             return
         }
 
+        if let editor = self as? EditorView, let cursor = editor.cropCursor(at: canvasPoint) {
+            cursor.set()
+            return
+        }
+
         // Selection resize handles (overlay only, not during scroll capture)
         if !isEditorMode && !isScrollCapturing, let handleCursor = resizeHandleCursor(at: point) {
             handleCursor.set()

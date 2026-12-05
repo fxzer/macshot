@@ -18,6 +18,7 @@ extension DetachedEditorWindowController {
 
     func saveAndClose(showThumbnail: Bool = false) {
         guard let window, !window.isSavingCapture, let view = overlayView else { return }
+        guard view.canExportWhileRedacting(), view.finishCrop(apply: true) else { return }
         view.commitTextFieldIfNeeded()
         if historySaveInProgress {
             // 等待当前后台历史写入结束后自动续接保存/关窗，不再吞掉用户的关闭意图。
