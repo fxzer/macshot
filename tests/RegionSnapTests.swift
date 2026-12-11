@@ -9,10 +9,11 @@ struct RegionSnapTests {
         checkWhitespaceGapSuppressesFullPageOverflow()
         checkSidebarHighlightedItem()
         checkSubtleGrayCardBoundary()
+        checkSectionedPanelOnDimmedBackground()
         checkWindowClippingBoundary()
         checkAppKitYAxisCoordinates()
         checkTinyNoiseIgnored()
-        print("PASS: 区域识别核心算法（含 B 站多色封面、X 1px 边框嵌套卡片、空白溢抑制与 2x 降采样）")
+        print("PASS: 区域识别（分段弹窗、灰色留白、多色封面、Retina 细边框与窗口裁剪）")
     }
 
     /// 构造高分屏（支持 scale=2 模拟 Retina 1px CSS 边框）RGBA 测试画布。
@@ -220,6 +221,45 @@ struct RegionSnapTests {
             clipRect: nil
         )
         assertRectApprox(target?.rect, cardRect, "#FAFAFA 与 #FFFFFF 之间不应穿通")
+    }
+
+    static func checkSectionedPanelOnDimmedBackground() {
+        let windowRect = NSRect(x: 60, y: 40, width: 594, height: 318)
+        let panel = NSRect(x: 117, y: 46, width: 480, height: 306)
+        let separatorY = panel.minY + 54
+        let titleY = panel.maxY - 54
+
+        for scale in [1, 2] {
+            let bitmap = makeBitmap(logicalWidth: 720, logicalHeight: 400, scale: scale, background: rgb(94, 94, 94)) { ctx in
+                // 弹窗背后的列表行经过左右留白，右侧另有深色文字靠近弹窗。
+                ctx.setFillColor(rgb(87, 87, 87).cgColor)
+                ctx.fill(NSRect(x: 60, y: 108, width: 594, height: 81))
+                ctx.setFillColor(rgb(47, 47, 47).cgColor)
+                ctx.fill(NSRect(x: panel.maxX, y: 88, width: 28, height: 14))
+                ctx.setFillColor(rgb(240, 240, 240).cgColor)
+                ctx.fill(panel)
+                ctx.setFillColor(rgb(249, 249, 249).cgColor)
+                ctx.fill(NSRect(x: panel.minX, y: titleY, width: panel.width, height: 54))
+                ctx.fill(NSRect(x: panel.minX, y: separatorY, width: panel.width, height: 18))
+                ctx.setFillColor(rgb(17, 17, 17).cgColor)
+                ctx.fill(NSRect(x: panel.minX + 24, y: titleY + 21, width: 145, height: 12))
+                ctx.fill(NSRect(x: panel.minX + 24, y: titleY - 72, width: 300, height: 12))
+            }
+
+            for y in [panel.minY + 25, separatorY + 9, titleY - 66, titleY + 27] {
+                for x in [panel.minX + 8, panel.minX + 52, panel.maxX - 8] {
+                    let target = RegionSnapDetector.target(in: bitmap, atViewPoint: NSPoint(x: x, y: y), clipRect: windowRect)
+                    assertRectApprox(target?.rect, panel, tolerance: 1, "\(scale)x 分段弹窗各处应返回同一个外框 \(x), \(y)")
+                }
+            }
+
+            for y in [126.0, 260.0] {
+                for x in [panel.minX - 18, panel.maxX + 18] {
+                    let target = RegionSnapDetector.target(in: bitmap, atViewPoint: NSPoint(x: x, y: y), clipRect: windowRect)
+                    precondition(target == nil, "弹窗外侧留白不应选中弹窗或整窗 \(x), \(y)")
+                }
+            }
+        }
     }
 
     static func checkWindowClippingBoundary() {

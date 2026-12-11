@@ -623,6 +623,7 @@ extension OverlayView {
         lastDragPoint = nil
         switch state {
         case .selecting:
+            let regionSnapRequested = isRegionSnapKeyHeld || event.modifierFlags.contains(.option)
             if max(selectionRect.width, selectionRect.height) > 5
                 && min(selectionRect.width, selectionRect.height) >= 2
             {
@@ -640,7 +641,7 @@ extension OverlayView {
                 if !hasPendingAutoAction { showToolbars = true }
                 overlayDelegate?.overlayViewDidFinishSelection(selectionRect)
                 clearSelectionSizeSnapState()
-            } else if isRegionSnapKeyHeld || event.modifierFlags.contains(.option),
+            } else if regionSnapRequested,
                       let regionTarget = confirmRegionSnapTarget(at: convert(event.locationInWindow, from: nil)),
                       !regionTarget.rect.isEmpty
             {
@@ -659,14 +660,18 @@ extension OverlayView {
                 if !hasPendingAutoAction { showToolbars = true }
                 overlayDelegate?.overlayViewDidFinishSelection(selectionRect)
                 clearSelectionSizeSnapState()
-            } else if (isRegionSnapKeyHeld || event.modifierFlags.contains(.option)) && !hasRegionSnapBitmap {
-                // 预热未完成时保留原模式，避免在用户尝试点选小区域时选中整窗。
+            } else if regionSnapRequested {
+                // 区域识别没有高亮目标时，点空白仍停留在截图遮罩中。
                 state = .idle
                 selectionRect = .zero
                 showToolbars = false
                 clearSelectionSizeSnapState()
-                prepareRegionSnapBitmap(onDemand: true)
-                showOverlayHint(L("Preparing region detection. Try again in a moment."))
+                clearRegionSnapHover()
+                if !hasRegionSnapBitmap {
+                    prepareRegionSnapBitmap(onDemand: true)
+                    showOverlayHint(L("Preparing region detection. Try again in a moment."))
+                }
+                needsDisplay = true
                 return
             } else if windowSnapEnabled,
                       let snapTarget = confirmWindowSnapTarget(at: convert(event.locationInWindow, from: nil)),

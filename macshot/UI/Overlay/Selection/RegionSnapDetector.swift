@@ -29,7 +29,7 @@ nonisolated enum RegionSnapDetector {
         }
     }
 
-    private struct RGB {
+    struct RGB {
         let r: Int
         let g: Int
         let b: Int
@@ -47,7 +47,7 @@ nonisolated enum RegionSnapDetector {
         var area: Int { width * height }
     }
 
-    private struct ClipBounds {
+    struct ClipBounds {
         let minX: Int
         let maxX: Int
         let minY: Int
@@ -286,6 +286,10 @@ nonisolated enum RegionSnapDetector {
             return nil
         }
 
+        if let panel = panelBounds(in: bitmap, x: px, y: py, clip: clip) {
+            return Target(rect: viewRect(x: panel.minX, y: panel.maxY, width: panel.width, height: panel.height, bitmap: bitmap))
+        }
+
         let bgColor = estimateWindowBackground(in: bitmap, clip: clip)
         var visited = [UInt8](repeating: 0, count: clip.area)
         let cursorOnBackground = matchesColor(
@@ -333,7 +337,7 @@ nonisolated enum RegionSnapDetector {
         }
 
         guard let finalBox = chosenBox else { return nil }
-        let rect = viewRect(from: finalBox, bitmap: bitmap)
+        let rect = viewRect(x: finalBox.minX, y: finalBox.maxY, width: finalBox.width, height: finalBox.height, bitmap: bitmap)
         guard rect.width >= minimumLogicalSize, rect.height >= minimumLogicalSize else {
             return nil
         }
@@ -355,22 +359,19 @@ nonisolated enum RegionSnapDetector {
         return ClipBounds(minX: minX, maxX: maxX, minY: minY, maxY: maxY)
     }
 
-    private static func viewRect(from box: PixelBox, bitmap: Bitmap) -> NSRect {
-        let w = CGFloat(bitmap.width)
-        let h = CGFloat(bitmap.height)
-        let viewW = bitmap.viewSize.width
-        let viewH = bitmap.viewSize.height
-
-        let x = CGFloat(box.minX) / w * viewW
-        let width = CGFloat(box.width) / w * viewW
-        let y = (1.0 - CGFloat(box.maxY + 1) / h) * viewH
-        let height = CGFloat(box.height) / h * viewH
-        return NSRect(x: x, y: y, width: width, height: height)
-            .intersection(NSRect(origin: .zero, size: bitmap.viewSize))
+    private static func viewRect(x: Int, y: Int, width: Int, height: Int, bitmap: Bitmap) -> NSRect {
+        let scaleX = bitmap.viewSize.width / CGFloat(bitmap.width)
+        let scaleY = bitmap.viewSize.height / CGFloat(bitmap.height)
+        return NSRect(
+            x: CGFloat(x) * scaleX,
+            y: CGFloat(bitmap.height - y - 1) * scaleY,
+            width: CGFloat(width) * scaleX,
+            height: CGFloat(height) * scaleY
+        ).intersection(NSRect(origin: .zero, size: bitmap.viewSize))
     }
 
     @inline(__always)
-    private static func rgbAt(_ bitmap: Bitmap, _ x: Int, _ y: Int) -> RGB {
+    static func rgbAt(_ bitmap: Bitmap, _ x: Int, _ y: Int) -> RGB {
         let off = (y * bitmap.width + x) * 4
         return RGB(
             r: Int(bitmap.bytes[off]),
@@ -380,7 +381,7 @@ nonisolated enum RegionSnapDetector {
     }
 
     @inline(__always)
-    private static func matchesColor(
+    static func matchesColor(
         _ a: RGB,
         _ b: RGB,
         channelMax: Int,
