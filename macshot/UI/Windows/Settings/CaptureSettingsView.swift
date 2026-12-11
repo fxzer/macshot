@@ -155,10 +155,9 @@ struct CaptureSettingsView: View {
                     Text("100,000 px").tag(100000)
                 }
 
-                // Smart exclude fixed headers with description (always shown)
                 VStack(alignment: .leading, spacing: 4) {
-                    Toggle(L("Smart exclude fixed headers"), isOn: $scrollFrozenDetection)
-                    Text(L("Automatically detect and exclude sticky/fixed elements at the top of the page to avoid duplication when stitching"))
+                    Toggle(L("Ignore fixed elements at the edges"), isOn: $scrollFrozenDetection)
+                    Text(L("Prefer matching the scrolling content to avoid repeating fixed headers and footers."))
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                 }

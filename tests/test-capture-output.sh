@@ -6,6 +6,7 @@ TEST_DIR="$(mktemp -d -t macshot-capture-output)"
 trap 'rm -rf "$TEST_DIR"' EXIT
 
 swiftc -parse-as-library -O \
+  "$TEST_ROOT/macshot/Capture/ScrollCaptureAlignment.swift" \
   "$TEST_ROOT/macshot/Capture/ScrollCaptureFrameSignature.swift" \
   "$TEST_ROOT/macshot/Capture/ScrollCaptureSettlement.swift" \
   "$TEST_ROOT/macshot/Capture/ScrollCaptureStrip.swift" \
@@ -22,6 +23,7 @@ swiftc -parse-as-library -O \
   "$TEST_ROOT/macshot/Store/HistoryPreview.swift" \
   "$TEST_ROOT/macshot/Store/ScreenshotHistory.swift" \
   "$TEST_ROOT/macshot/UI/Windows/HistoryDragFilePromise.swift" \
+  "$TEST_ROOT/tests/ScrollCaptureAlignmentTests.swift" \
   "$TEST_ROOT/tests/CaptureOutputRegressionTests.swift" \
   -o "$TEST_DIR/capture-output-tests"
 

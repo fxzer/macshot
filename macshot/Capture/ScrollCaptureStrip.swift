@@ -78,7 +78,6 @@ nonisolated struct ScrollCaptureStrip: Sendable {
     private let storage: Storage
     private let preview: CGImage
     private let colorSpace: CGColorSpace
-    private let hasOverlap: Bool
     let newRows: Int
 
     static func maximumHeight(width: Int) -> Int {
@@ -90,10 +89,9 @@ nonisolated struct ScrollCaptureStrip: Sendable {
         128 * 1024 * 1024 / 4 / max(1, width)
     }
 
-    static func make(from frame: CGImage, rows: Int, offset: Int, initial: Bool, useDisk: Bool = false) -> Self? {
-        let firstRow = initial ? 0 : max(0, frame.height - offset - 1)
-        let overlap = initial || offset == frame.height ? 0 : 1
-        guard let crop = frame.cropping(to: CGRect(x: 0, y: firstRow, width: frame.width, height: rows + overlap)) else {
+    static func make(from frame: CGImage, rows: Range<Int>, useDisk: Bool = false) -> Self? {
+        guard !rows.isEmpty, rows.lowerBound >= 0, rows.upperBound <= frame.height,
+              let crop = frame.cropping(to: CGRect(x: 0, y: rows.lowerBound, width: frame.width, height: rows.count)) else {
             return nil
         }
         let colorSpace = crop.colorSpace.flatMap { $0.model == .rgb ? $0 : nil }
@@ -119,30 +117,41 @@ nonisolated struct ScrollCaptureStrip: Sendable {
         } else {
             storage = .pixels(image)
         }
-        return Self(storage: storage, preview: preview, colorSpace: colorSpace, hasOverlap: crop.height > rows, newRows: rows)
+        return Self(storage: storage, preview: preview, colorSpace: colorSpace, newRows: rows.count)
     }
 
-    static func render(_ strips: [Self], size: CGSize, isPreview: Bool) -> CGImage? {
-        guard let first = strips.first, size.width > 0, size.height > 0 else { return nil }
-        if !isPreview && strips.count == 1 { return first.storage.load() }
+    static func render(_ strips: [Self], tail: CGImage?, size: CGSize, isPreview: Bool) -> CGImage? {
+        guard size.width > 0, size.height > 0 else { return nil }
+        if !isPreview && strips.isEmpty { return tail }
+        guard !strips.isEmpty || tail != nil else { return nil }
+        let colorSpace = strips.first?.colorSpace ?? tail?.colorSpace ?? CGColorSpaceCreateDeviceRGB()
         let scale = isPreview ? min(1, 480 / size.width, 1024 / size.height) : 1
         let width = max(1, Int((size.width * scale).rounded()))
         let height = max(1, Int((size.height * scale).rounded()))
-        guard let context = bitmap(width: width, height: height, colorSpace: first.colorSpace) else { return nil }
+        guard let context = bitmap(width: width, height: height, colorSpace: colorSpace) else { return nil }
 
+        context.interpolationQuality = isPreview ? .medium : .none
         let scaleY = CGFloat(height) / size.height
         var rowsRemaining = Int(size.height)
         for strip in strips {
             let top = (CGFloat(rowsRemaining) * scaleY).rounded()
             rowsRemaining -= strip.newRows
             let bottom = (CGFloat(rowsRemaining) * scaleY).rounded()
-            let overlap = strip.hasOverlap ? max(1, ((scaleY + top).rounded() - top)) : 0
             let drawn = autoreleasepool {
+                guard top > bottom else { return true }
                 guard let image = isPreview ? strip.preview : strip.storage.load() else { return false }
-                context.draw(image, in: CGRect(x: 0, y: bottom, width: CGFloat(width), height: top - bottom + overlap))
+                context.draw(image, in: CGRect(x: 0, y: bottom, width: CGFloat(width), height: top - bottom))
                 return true
             }
             guard drawn else { return nil }
+        }
+        if rowsRemaining == 0 {
+            return context.makeImage()
+        }
+        guard let tail, rowsRemaining == tail.height else { return nil }
+        let tailHeight = (CGFloat(rowsRemaining) * scaleY).rounded()
+        if tailHeight > 0 {
+            context.draw(tail, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: tailHeight))
         }
         return context.makeImage()
     }

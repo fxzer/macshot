@@ -15,23 +15,6 @@ extension OverlayView {
         activateAppUnderSelection()
         window?.ignoresMouseEvents = true
 
-        if AXIsProcessTrusted() {
-            let tap = CGEvent.tapCreate(
-                tap: .cgSessionEventTap,
-                place: .headInsertEventTap,
-                options: .defaultTap,
-                eventsOfInterest: CGEventMask(1 << CGEventType.mouseMoved.rawValue),
-                callback: { _, _, _, _ in nil },
-                userInfo: nil)
-            if let tap {
-                let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
-                CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-                CGEvent.tapEnable(tap: tap, enable: true)
-                scrollCaptureMouseTap = tap
-                scrollCaptureMouseTapSource = source
-            }
-        }
-
         let handleScrollKey: (NSEvent) -> Void = { [weak self] event in
             guard let self, self.isScrollCapturing else { return }
             if event.keyCode == 53 {
@@ -89,14 +72,6 @@ extension OverlayView {
         if let monitor = scrollCaptureLocalKeyMonitor {
             NSEvent.removeMonitor(monitor)
             scrollCaptureLocalKeyMonitor = nil
-        }
-        if let tap = scrollCaptureMouseTap {
-            CGEvent.tapEnable(tap: tap, enable: false)
-            if let source = scrollCaptureMouseTapSource {
-                CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
-            }
-            scrollCaptureMouseTap = nil
-            scrollCaptureMouseTapSource = nil
         }
         scrollCaptureHUDPanel?.close()
         scrollCaptureHUDPanel = nil

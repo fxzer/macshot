@@ -64,6 +64,7 @@ struct CaptureOutputRegressionTests {
         try await testVisionCancellation()
         testManualSettlement()
         testStripRendering()
+        ScrollCaptureAlignmentTests.run()
         testScrollFrameSignature()
     }
 
@@ -435,10 +436,10 @@ struct CaptureOutputRegressionTests {
         let blue = CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1)
         let firstFrame = makeImage(width: 40, height: 20, stripes: [red, green])
         let shifted = makeImage(width: 40, height: 20, stripes: [green, blue])
-        let first = ScrollCaptureStrip.make(from: firstFrame, rows: 20, offset: 0, initial: true)!
-        let second = ScrollCaptureStrip.make(from: shifted, rows: 6, offset: 10, initial: false)!
+        let first = ScrollCaptureStrip.make(from: firstFrame, rows: 0..<20)!
+        let tail = shifted.cropping(to: CGRect(x: 0, y: 10, width: 40, height: 6))!
         let size = CGSize(width: 40, height: 26)
-        let result = ScrollCaptureStrip.render([first, second], size: size, isPreview: false)!
+        let result = ScrollCaptureStrip.render([first], tail: tail, size: size, isPreview: false)!
         let bitmap = NSBitmapImageRep(cgImage: result)
         func stripFiles() -> Set<String> {
             let names = try! FileManager.default.contentsOfDirectory(atPath: NSTemporaryDirectory())
@@ -446,8 +447,8 @@ struct CaptureOutputRegressionTests {
         }
         let filesBefore = stripFiles()
         autoreleasepool {
-            let disk = ScrollCaptureStrip.make(from: shifted, rows: 6, offset: 10, initial: false, useDisk: true)!
-            let diskResult = ScrollCaptureStrip.render([first, disk], size: size, isPreview: false)!
+            let disk = ScrollCaptureStrip.make(from: firstFrame, rows: 0..<20, useDisk: true)!
+            let diskResult = ScrollCaptureStrip.render([disk], tail: tail, size: size, isPreview: false)!
             let diskBitmap = NSBitmapImageRep(cgImage: diskResult)
             for y in 0..<diskResult.height {
                 for x in 0..<diskResult.width {
@@ -463,16 +464,25 @@ struct CaptureOutputRegressionTests {
             precondition(pixel[channel] > 245 && pixel[3] == 255, "拼接条带顺序错误，像素 \(pixel)")
         }
 
-        // offset == frame.height - 1 且 rows == frame.height 时裁剪会被截断为 frame.height，
-        // hasOverlap 必须为 false，避免将源图拉伸 1px 触发双线性重采样与 7 倍性能劣化。
-        let edgeStrip = ScrollCaptureStrip.make(from: shifted, rows: 20, offset: 19, initial: false)!
-        let edgeRendered = ScrollCaptureStrip.render([first, edgeStrip], size: CGSize(width: 40, height: 40), isPreview: false)!
+        let edgeRendered = ScrollCaptureStrip.render(
+            [first], tail: shifted, size: CGSize(width: 40, height: 40), isPreview: false
+        )!
         let edgeBitmap = NSBitmapImageRep(cgImage: edgeRendered)
         var topGreen = [0, 0, 0, 0]
         edgeBitmap.getPixel(&topGreen, atX: 20, y: 20)
         precondition(topGreen[1] > 245 && topGreen[0] < 10 && topGreen[2] < 10,
-                     "边界 offset=height-1 不应触发纵向重采样混合，像素 \(topGreen)")
-        print("滚动拼接：上下顺序、末段、边界 offset=height-1 与高度截断一致，磁盘条带像素一致且自动清理")
+                     "条带接缝处不应触发重采样，像素 \(topGreen)")
+
+        // 条带高度刚好触达上限且无剩余尾部时，render(tail: nil) 必须正常输出完整图像。
+        let cappedResult = ScrollCaptureStrip.render(
+            [first], tail: nil, size: CGSize(width: 40, height: 20), isPreview: false
+        )
+        precondition(cappedResult != nil && cappedResult?.height == 20, "触顶无尾部时应正常输出已提交条带")
+        let cappedPreview = ScrollCaptureStrip.render(
+            [first], tail: nil, size: CGSize(width: 40, height: 20), isPreview: true
+        )
+        precondition(cappedPreview != nil, "触顶无尾部时预览渲染应正常完成")
+        print("滚动拼接：条带顺序、原始像素、高度截断与无损临时文件检查通过")
     }
 
     private static func testScrollFrameSignature() {

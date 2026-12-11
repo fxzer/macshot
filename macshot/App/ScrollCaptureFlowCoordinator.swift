@@ -54,6 +54,13 @@ final class ScrollCaptureFlowCoordinator {
             scrollCapturePreviewPanel = previewPanel
         }
 
+        if let hud = controller.overlayView?.scrollCaptureHUDPanel {
+            coordinator.excludedWindowIDs.append(CGWindowID(clamping: hud.windowNumber))
+        }
+        if let preview = scrollCapturePreviewPanel {
+            coordinator.excludedWindowIDs.append(CGWindowID(clamping: preview.windowNumber))
+        }
+
         coordinator.onStripAdded = { [weak self, weak controller] count in
             guard let self, let coordinator = self.scrollCaptureEngine else { return }
             controller?.updateScrollCaptureProgress(

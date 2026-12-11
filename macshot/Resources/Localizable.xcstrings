@@ -1098,23 +1098,6 @@
         }
       }
     },
-    "Automatically detect and exclude sticky/fixed elements at the top of the page to avoid duplication when stitching" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Automatically detect and exclude sticky/fixed elements at the top of the page to avoid duplication when stitching"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "自动检测并排除页面顶部的固定/粘性元素，避免在拼接时重复显示"
-          }
-        }
-      }
-    },
     "Background color" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -4891,6 +4874,22 @@
         }
       }
     },
+    "Grain" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grain"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "颗粒"
+          }
+        }
+      }
+    },
     "Padding" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -7233,19 +7232,34 @@
         }
       }
     },
-    "Smart exclude fixed headers" : {
-      "extractionState" : "stale",
+    "Ignore fixed elements at the edges" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Smart exclude fixed headers"
+            "value" : "Ignore fixed elements at the edges"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "智能排除固定头部"
+            "value" : "避开边缘固定控件"
+          }
+        }
+      }
+    },
+    "Prefer matching the scrolling content to avoid repeating fixed headers and footers." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prefer matching the scrolling content to avoid repeating fixed headers and footers."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "优先匹配滚动中的正文内容，减少固定页眉与页脚在拼接时重复出现。"
           }
         }
       }

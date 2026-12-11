@@ -17,8 +17,6 @@ final class OverlayCaptureSessionState {
     var scrollCaptureMaxHeight = 0
     var scrollCaptureAutoScrolling = false
     var scrollCaptureHUDPanel: ScrollCaptureHUDPanel?
-    var scrollCaptureMouseTap: CFMachPort?
-    var scrollCaptureMouseTapSource: CFRunLoopSource?
     var scrollCaptureKeyMonitor: Any?
     var scrollCaptureLocalKeyMonitor: Any?
     var windowSnapEnabled =
@@ -108,16 +106,6 @@ extension OverlayView {
         set { captureSessionState.scrollCaptureHUDPanel = newValue }
     }
 
-    var scrollCaptureMouseTap: CFMachPort? {
-        get { captureSessionState.scrollCaptureMouseTap }
-        set { captureSessionState.scrollCaptureMouseTap = newValue }
-    }
-
-    var scrollCaptureMouseTapSource: CFRunLoopSource? {
-        get { captureSessionState.scrollCaptureMouseTapSource }
-        set { captureSessionState.scrollCaptureMouseTapSource = newValue }
-    }
-
     var scrollCaptureKeyMonitor: Any? {
         get { captureSessionState.scrollCaptureKeyMonitor }
         set { captureSessionState.scrollCaptureKeyMonitor = newValue }
@@ -189,6 +177,6 @@ extension OverlayView {
         let centerScreen = window.convertToScreen(NSRect(origin: centerInWindow, size: .zero)).origin
 
         guard let target = windowSnapTarget(atScreenPoint: centerScreen) else { return }
-        NSRunningApplication(processIdentifier: target.ownerPID)?.activate(options: [])
+        NSRunningApplication(processIdentifier: target.ownerPID)?.activate(options: .activateIgnoringOtherApps)
     }
 }
