@@ -119,17 +119,6 @@ final class StatusBarController: NSObject {
         menu.addItem(delayItem)
 
         menu.addItem(.separator())
-        menu.addItem(historyMenuController.makeMenuItem())
-
-        let historyOverlayItem = makeMenuItem(
-            title: L("Show History Panel"),
-            image: "square.grid.2x2",
-            action: #selector(showHistoryOverlayFromMenu)
-        )
-        HotkeyManager.applyMenuShortcut(for: .historyOverlay, to: historyOverlayItem)
-        menu.addItem(historyOverlayItem)
-
-        menu.addItem(.separator())
 
         let openImageItem = makeMenuItem(
             title: L("Open Image..."),
@@ -145,6 +134,17 @@ final class StatusBarController: NSObject {
         )
         HotkeyManager.applyMenuShortcut(for: .openFromClipboard, to: pasteImageItem)
         menu.addItem(pasteImageItem)
+
+        menu.addItem(.separator())
+        menu.addItem(historyMenuController.makeMenuItem())
+
+        let historyOverlayItem = makeMenuItem(
+            title: L("Show History Panel"),
+            image: "square.grid.2x2",
+            action: #selector(showHistoryOverlayFromMenu)
+        )
+        HotkeyManager.applyMenuShortcut(for: .historyOverlay, to: historyOverlayItem)
+        menu.addItem(historyOverlayItem)
 
         menu.addItem(.separator())
 

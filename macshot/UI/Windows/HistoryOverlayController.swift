@@ -465,6 +465,7 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
     private var previews: [String: NSImage] = [:]
     private var cardRects: [NSRect] = []
     private var hoveredIndex: Int = -1
+    private var isHoveringEditButton: Bool = false
     private var activeFilter: HistoryFilter = .all
     private var filterTabRects: [NSRect] = []
 
@@ -475,6 +476,7 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
     // Drag state: track mouseDown origin to distinguish click vs drag
     private var mouseDownPoint: NSPoint = .zero
     private var mouseDownCardIndex: Int = -1 // filtered index
+    private var mouseDownEditCardIndex: Int = -1 // filtered index
     private var isDragging = false
     private static let dragThreshold: CGFloat = 4
 
@@ -516,7 +518,65 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
     private static let sidePadding: CGFloat = 24
     private static let topBarHeight: CGFloat = 50
     private static let cornerRadius: CGFloat = 14
+    private static let editButtonSize: CGFloat = 24
+    private static let editButtonMargin: CGFloat = 12
+    private static let editButtonCornerRadius: CGFloat = 6
     private var trashButtonRect: NSRect = .zero
+
+    private func cardRectInView(at index: Int) -> NSRect? {
+        guard cardRects.indices.contains(index) else { return nil }
+        var rect = cardRects[index]
+        rect.origin.x -= scrollOffset
+        return rect
+    }
+
+    private func editButtonRect(for cardRect: NSRect) -> NSRect {
+        NSRect(
+            x: cardRect.maxX - Self.editButtonMargin - Self.editButtonSize,
+            y: cardRect.minY + Self.editButtonMargin,
+            width: Self.editButtonSize,
+            height: Self.editButtonSize
+        )
+    }
+
+    private func drawTintedSymbol(
+        _ symbolName: String,
+        accessibilityDescription: String? = nil,
+        pointSize: CGFloat,
+        weight: NSFont.Weight,
+        color: NSColor,
+        in targetRect: NSRect
+    ) {
+        let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+        guard let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: accessibilityDescription)?
+            .withSymbolConfiguration(config) else { return }
+        let iconSize = symbol.size
+        let tinted = NSImage(size: iconSize, flipped: false) { r in
+            symbol.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1.0)
+            color.setFill()
+            r.fill(using: .sourceAtop)
+            return true
+        }
+        // Flip the icon since the view is flipped (isFlipped = true)
+        NSGraphicsContext.saveGraphicsState()
+        let xform = NSAffineTransform()
+        xform.translateX(by: targetRect.midX, yBy: targetRect.midY)
+        xform.scaleX(by: 1, yBy: -1)
+        xform.translateX(by: -targetRect.midX, yBy: -targetRect.midY)
+        xform.concat()
+        tinted.draw(
+            in: NSRect(
+                x: targetRect.midX - iconSize.width / 2,
+                y: targetRect.midY - iconSize.height / 2,
+                width: iconSize.width,
+                height: iconSize.height
+            ),
+            from: .zero,
+            operation: .sourceOver,
+            fraction: 1.0
+        )
+        NSGraphicsContext.restoreGraphicsState()
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -751,29 +811,14 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
             y: tabY + (tabH - trashSize) / 2,
             width: trashSize, height: trashSize)
         trashButtonRect = trashRect
-        if let trashIcon = NSImage(systemSymbolName: "trash", accessibilityDescription: L("Clear History"))?
-            .withSymbolConfiguration(.init(pointSize: 12, weight: .medium)) {
-            let tinted = trashIcon.copy() as! NSImage
-            tinted.isTemplate = false
-            tinted.lockFocus()
-            NSColor.white.withAlphaComponent(0.45).set()
-            NSRect(origin: .zero, size: tinted.size).fill(using: .sourceAtop)
-            tinted.unlockFocus()
-            let iconSize = tinted.size
-            // Flip the icon since the view is flipped (isFlipped = true)
-            NSGraphicsContext.saveGraphicsState()
-            let xform = NSAffineTransform()
-            xform.translateX(by: trashRect.midX, yBy: trashRect.midY)
-            xform.scaleX(by: 1, yBy: -1)
-            xform.translateX(by: -trashRect.midX, yBy: -trashRect.midY)
-            xform.concat()
-            tinted.draw(in: NSRect(
-                x: trashRect.midX - iconSize.width / 2,
-                y: trashRect.midY - iconSize.height / 2,
-                width: iconSize.width, height: iconSize.height),
-                from: .zero, operation: .sourceOver, fraction: 1.0)
-            NSGraphicsContext.restoreGraphicsState()
-        }
+        drawTintedSymbol(
+            "trash",
+            accessibilityDescription: L("Clear History"),
+            pointSize: 12,
+            weight: .medium,
+            color: NSColor.white.withAlphaComponent(0.45),
+            in: trashRect
+        )
     }
 
     private func drawCard(entry: HistoryEntry, rect: NSRect, isHovered: Bool) {
@@ -866,6 +911,40 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
             at: NSPoint(x: rect.midX - labelSize.width / 2,
                         y: rect.maxY - labelH + (labelH - labelSize.height) / 2),
             withAttributes: labelAttrs)
+
+        // Top-right quick edit button on hover
+        if isHovered {
+            let editRect = editButtonRect(for: rect)
+            let bgPath = NSBezierPath(
+                roundedRect: editRect,
+                xRadius: Self.editButtonCornerRadius,
+                yRadius: Self.editButtonCornerRadius
+            )
+            if isHoveringEditButton {
+                ToolbarLayout.accentColor.setFill()
+            } else {
+                NSColor(white: 0.14, alpha: 0.82).setFill()
+            }
+            bgPath.fill()
+
+            let borderPath = NSBezierPath(
+                roundedRect: editRect.insetBy(dx: 0.375, dy: 0.375),
+                xRadius: Self.editButtonCornerRadius,
+                yRadius: Self.editButtonCornerRadius
+            )
+            NSColor.white.withAlphaComponent(isHoveringEditButton ? 0.30 : 0.16).setStroke()
+            borderPath.lineWidth = 0.75
+            borderPath.stroke()
+
+            drawTintedSymbol(
+                "square.and.pencil",
+                accessibilityDescription: L("Open in Editor"),
+                pointSize: 12,
+                weight: .medium,
+                color: isHoveringEditButton ? .white : NSColor.white.withAlphaComponent(0.90),
+                in: editRect
+            )
+        }
     }
 
     private func drawScrollFades(in clipRect: NSRect) {
@@ -921,34 +1000,51 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
             scrollOffset = max(0, min(maxScroll, scrollOffset - delta * 8))
         }
         loadVisiblePreviews()
+        if let window {
+            let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            updateHoverState(at: point)
+        }
         needsDisplay = true
     }
 
     // MARK: - Mouse
 
-    override func mouseMoved(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-
+    private func updateHoverState(at point: NSPoint) {
         let newHovered = cardRects.indices.first(where: { i in
-            var rect = cardRects[i]
-            rect.origin.x -= scrollOffset
+            guard let rect = cardRectInView(at: i) else { return false }
             return rect.contains(point)
         }) ?? -1
 
-        if newHovered != hoveredIndex {
+        let newHoveringEdit: Bool
+        if newHovered >= 0, let cardRect = cardRectInView(at: newHovered) {
+            newHoveringEdit = editButtonRect(for: cardRect).insetBy(dx: -2, dy: -2).contains(point)
+        } else {
+            newHoveringEdit = false
+        }
+
+        if newHovered != hoveredIndex || newHoveringEdit != isHoveringEditButton {
             hoveredIndex = newHovered
+            isHoveringEditButton = newHoveringEdit
             if newHovered >= 0 {
                 NSCursor.pointingHand.set()
             } else {
                 NSCursor.arrow.set()
             }
+            toolTip = newHoveringEdit ? L("Open in Editor") : nil
             needsDisplay = true
         }
     }
 
+    override func mouseMoved(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        updateHoverState(at: point)
+    }
+
     override func mouseExited(with event: NSEvent) {
-        if hoveredIndex != -1 {
+        if hoveredIndex != -1 || isHoveringEditButton {
             hoveredIndex = -1
+            isHoveringEditButton = false
+            toolTip = nil
             NSCursor.arrow.set()
             needsDisplay = true
         }
@@ -1010,9 +1106,12 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
                 if i < filters.count {
                     activeFilter = filters[i]
                     hoveredIndex = -1
+                    isHoveringEditButton = false
+                    toolTip = nil
                     applyFilter()
                 }
                 mouseDownCardIndex = -1
+                mouseDownEditCardIndex = -1
                 return
             }
         }
@@ -1021,16 +1120,27 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
         if trashButtonRect.insetBy(dx: -4, dy: -4).contains(point) {
             controller?.confirmClearHistory()
             mouseDownCardIndex = -1
+            mouseDownEditCardIndex = -1
             return
         }
 
         // Record for click/drag detection
         mouseDownPoint = point
-        mouseDownCardIndex = cardRects.indices.first(where: { i in
-            var rect = cardRects[i]
-            rect.origin.x -= scrollOffset
+        let hitCard = cardRects.indices.first(where: { i in
+            guard let rect = cardRectInView(at: i) else { return false }
             return rect.contains(point)
         }) ?? -1
+
+        if hitCard >= 0,
+           let cardRect = cardRectInView(at: hitCard),
+           editButtonRect(for: cardRect).insetBy(dx: -2, dy: -2).contains(point) {
+            mouseDownEditCardIndex = hitCard
+            mouseDownCardIndex = -1
+            return
+        }
+
+        mouseDownEditCardIndex = -1
+        mouseDownCardIndex = hitCard
 
         // If clicked outside any card, dismiss immediately
         if mouseDownCardIndex < 0 {
@@ -1050,6 +1160,20 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if mouseDownEditCardIndex >= 0 {
+            let editIndex = mouseDownEditCardIndex
+            mouseDownEditCardIndex = -1
+            mouseDownCardIndex = -1
+            let point = convert(event.locationInWindow, from: nil)
+            if editIndex < _filteredIndices.count,
+               let cardRect = cardRectInView(at: editIndex),
+               editButtonRect(for: cardRect).insetBy(dx: -2, dy: -2).contains(point) {
+                let globalIndex = _filteredIndices[editIndex]
+                controller?.openInEditor(index: globalIndex)
+            }
+            return
+        }
+
         defer { mouseDownCardIndex = -1 }
         guard !isDragging, mouseDownCardIndex >= 0,
               mouseDownCardIndex < _filteredIndices.count else { return }
