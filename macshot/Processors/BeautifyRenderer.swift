@@ -1,13 +1,11 @@
 import Cocoa
-import SwiftUI
 
 class BeautifyRenderer {
 
     private static let ciContextLock = NSLock()
     private static var _sharedCIContext: CIContext?
 
-    /// Shared CIContext — reused across all blur and rendering operations.
-    /// CIContext allocation is expensive (GPU/Metal resource setup); avoid creating per-call.
+    /// Shared CIContext — reused across blur operations.
     /// `.cacheIntermediates: false` prevents CoreImage from holding tens of megabytes of
     /// half-float RGhA IOSurfaces after capture/editing ends.
     static var sharedCIContext: CIContext {
@@ -28,12 +26,14 @@ class BeautifyRenderer {
         return ctx
     }
 
-    /// Release GPU/IOSurface caches held by `sharedCIContext` without lazily initializing it.
+    /// Release GPU/IOSurface caches held by `sharedCIContext` without lazily initializing it,
+    /// and evict full-size procedural background canvases to reclaim memory after capture/editing.
     static func clearCachesIfInitialized() {
         ciContextLock.lock()
         let ctx = _sharedCIContext
         ciContextLock.unlock()
         ctx?.clearCaches()
+        clearBackgroundCache()
     }
 
     /// Apply Gaussian blur to a CGImage and return the blurred result.
@@ -50,7 +50,6 @@ class BeautifyRenderer {
     // MARK: - Render
 
     static func render(image: NSImage, config: BeautifyConfig) -> NSImage {
-        // Snapped windows always use the dedicated renderer (no synthetic chrome needed)
         if config.isWindowSnap {
             return renderSnappedWindow(image: image, config: config)
         }
@@ -62,188 +61,343 @@ class BeautifyRenderer {
         }
     }
 
-    /// Pre-render the mesh gradient for a given size (call before entering NSImage drawing handlers
-    /// to avoid calling @MainActor-isolated SwiftUI ImageRenderer from a non-isolated closure).
-    static func prerenderBackground(config: BeautifyConfig, width: Int, height: Int) -> CGImage? {
-        if config.isCustomBackground { return nil }
-        let style = config.style
-        if #available(macOS 15.0, *), let mesh = style.meshDef {
-            return renderMeshGradient(mesh, width: width, height: height)
-        }
-        return nil
+    // MARK: - Procedural OKLab Background Cache
+
+    private struct CachedCanvasEntry {
+        let image: CGImage
+        let byteCost: Int
     }
 
-    /// Draw just the background gradient (or custom image) into a rect (for live overlay preview).
-    /// Pass `prerenderedMesh` from `prerenderBackground()` when calling from inside an NSImage drawing handler.
-    static func drawGradientBackground(in rect: NSRect, config: BeautifyConfig, context: CGContext, prerenderedMesh: CGImage? = nil) {
-        // Custom image background
-        if config.isCustomBackground {
-            // Use pre-rendered CGImage if available (fast path for live preview)
-            if let cached = config.cachedBackgroundCGImage {
-                let imgW = CGFloat(cached.width)
-                let imgH = CGFloat(cached.height)
-                let scaleX = rect.width / imgW
-                let scaleY = rect.height / imgH
-                let fillScale = max(scaleX, scaleY)
-                let drawW = imgW * fillScale
-                let drawH = imgH * fillScale
-                let drawRect = CGRect(
-                    x: rect.minX + (rect.width - drawW) / 2,
-                    y: rect.minY + (rect.height - drawH) / 2,
-                    width: drawW, height: drawH)
-                context.saveGState()
-                context.clip(to: rect)
-                context.draw(cached, in: drawRect)
-                context.restoreGState()
-                return
-            }
-            // Fallback: no cache (e.g. final render), process from NSImage
-            if let bgImage = config.customBackgroundImage {
-                var imageToDraw = bgImage
-                if config.backgroundBlur > 0,
-                   let cgImg = bgImage.cgImage(forProposedRect: nil, context: nil, hints: nil),
-                   let blurredCG = applyGaussianBlur(to: cgImg, radius: config.backgroundBlur) {
-                    imageToDraw = NSImage(cgImage: blurredCG, size: bgImage.size)
+    private static let backgroundCacheLock = NSLock()
+    /// Small picker swatches (<= 128×128, < 1 MB total) — kept across style switches.
+    private static var swatchCache: [String: CGImage] = [:]
+    private static var swatchCacheOrder: [String] = []
+    private static let swatchCacheLimit = 64
+    private static let swatchMaxDimension = 128
+
+    /// Full-size preview/export canvases — bounded by byte budget and cleared on session end.
+    private static var canvasCache: [String: CachedCanvasEntry] = [:]
+    private static var canvasCacheOrder: [String] = []
+    private static var canvasCacheBytes = 0
+    private static let canvasCacheMaxEntries = 4
+    private static let canvasCacheMaxBytes = 32 * 1024 * 1024
+
+    static func clearBackgroundCache() {
+        backgroundCacheLock.lock()
+        canvasCache.removeAll()
+        canvasCacheOrder.removeAll()
+        canvasCacheBytes = 0
+        backgroundCacheLock.unlock()
+    }
+
+    /// Pre-render the gradient background at exact device pixel dimensions.
+    static func prerenderBackground(config: BeautifyConfig, width: Int, height: Int) -> CGImage? {
+        if config.isCustomBackground { return nil }
+        let count = beautifyStyles.count
+        let resolvedIndex = ((config.styleIndex % count) + count) % count
+        return renderShaderBackground(
+            styleIndex: resolvedIndex,
+            width: width,
+            height: height,
+            grainIntensity: Float(config.grainIntensity)
+        )
+    }
+
+    /// Render a crisp gradient swatch for picker views.
+    static func renderStyleSwatch(at styleIndex: Int, size: CGFloat, scale: CGFloat = 2.0) -> NSImage? {
+        let px = max(1, Int((size * max(1.0, scale)).rounded()))
+        let count = beautifyStyles.count
+        let resolvedIndex = ((styleIndex % count) + count) % count
+        guard let cg = renderShaderBackground(
+            styleIndex: resolvedIndex,
+            width: px,
+            height: px,
+            grainIntensity: 0.012
+        ) else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: size, height: size))
+    }
+
+    private static func renderShaderBackground(
+        styleIndex: Int,
+        width: Int,
+        height: Int,
+        grainIntensity: Float
+    ) -> CGImage? {
+        let w = max(width, 1)
+        let h = max(height, 1)
+        let grainMilli = max(0, Int((grainIntensity * 1000.0).rounded()))
+        let key = "\(styleIndex)_\(w)x\(h)_\(grainMilli)"
+        let isSwatch = w <= swatchMaxDimension && h <= swatchMaxDimension
+
+        backgroundCacheLock.lock()
+        if isSwatch {
+            if let cached = swatchCache[key] {
+                if let idx = swatchCacheOrder.firstIndex(of: key) {
+                    swatchCacheOrder.remove(at: idx)
+                    swatchCacheOrder.append(key)
                 }
-                let imgSize = imageToDraw.size
-                let scaleX = rect.width / imgSize.width
-                let scaleY = rect.height / imgSize.height
-                let fillScale = max(scaleX, scaleY)
-                let drawW = imgSize.width * fillScale
-                let drawH = imgSize.height * fillScale
-                let drawRect = NSRect(
-                    x: rect.minX + (rect.width - drawW) / 2,
-                    y: rect.minY + (rect.height - drawH) / 2,
-                    width: drawW, height: drawH)
-                context.saveGState()
-                context.clip(to: rect)
-                imageToDraw.draw(in: drawRect, from: .zero, operation: .copy, fraction: 1.0)
-                context.restoreGState()
-                return
+                backgroundCacheLock.unlock()
+                return cached
             }
+        } else if let cached = canvasCache[key] {
+            if let idx = canvasCacheOrder.firstIndex(of: key) {
+                canvasCacheOrder.remove(at: idx)
+                canvasCacheOrder.append(key)
+            }
+            backgroundCacheLock.unlock()
+            return cached.image
+        }
+        backgroundCacheLock.unlock()
+
+        let style = beautifyStyles[styleIndex]
+        guard let cg = BeautifyShaderEngine.shared.render(
+            shader: style.shader,
+            width: w,
+            height: h,
+            grainIntensity: grainIntensity
+        ) else {
+            return nil
         }
 
-        // Use pre-rendered mesh gradient if provided
-        if let meshImage = prerenderedMesh {
-            context.draw(meshImage, in: rect)
+        backgroundCacheLock.lock()
+        if isSwatch {
+            if swatchCache[key] == nil {
+                swatchCacheOrder.append(key)
+            }
+            swatchCache[key] = cg
+            while swatchCacheOrder.count > swatchCacheLimit {
+                let oldest = swatchCacheOrder.removeFirst()
+                swatchCache.removeValue(forKey: oldest)
+            }
+        } else {
+            let cost = w * h * 4
+            if cost <= canvasCacheMaxBytes {
+                if let existing = canvasCache.removeValue(forKey: key) {
+                    canvasCacheBytes -= existing.byteCost
+                    if let idx = canvasCacheOrder.firstIndex(of: key) {
+                        canvasCacheOrder.remove(at: idx)
+                    }
+                }
+                canvasCache[key] = CachedCanvasEntry(image: cg, byteCost: cost)
+                canvasCacheOrder.append(key)
+                canvasCacheBytes += cost
+                while canvasCacheOrder.count > canvasCacheMaxEntries || canvasCacheBytes > canvasCacheMaxBytes {
+                    guard !canvasCacheOrder.isEmpty else { break }
+                    let oldest = canvasCacheOrder.removeFirst()
+                    if let removed = canvasCache.removeValue(forKey: oldest) {
+                        canvasCacheBytes -= removed.byteCost
+                    }
+                }
+            }
+        }
+        backgroundCacheLock.unlock()
+        return cg
+    }
+
+    /// Draw background gradient (or custom image) into `rect`.
+    static func drawGradientBackground(
+        in rect: NSRect,
+        config: BeautifyConfig,
+        context: CGContext,
+        prerenderedMesh: CGImage? = nil
+    ) {
+        if config.isCustomBackground {
+            drawCustomBackground(in: rect, config: config, context: context)
             return
         }
 
-        let style = config.style
-
-        // Mesh gradient path (macOS 15+) — only reached from callers that don't pre-render (e.g. overlay preview)
-        if #available(macOS 15.0, *), let mesh = style.meshDef {
-            if let cgImage = renderMeshGradient(mesh, width: Int(rect.width), height: Int(rect.height)) {
-                context.draw(cgImage, in: rect)
-                return
-            }
+        if let bgImage = prerenderedMesh {
+            context.draw(bgImage, in: rect)
+            return
         }
 
-        // Linear gradient fallback
+        let t = context.userSpaceToDeviceSpaceTransform
+        let scale = max(1.0, hypot(t.a, t.b))
+        let pxW = max(1, Int((rect.width * scale).rounded()))
+        let pxH = max(1, Int((rect.height * scale).rounded()))
+        if let rendered = prerenderBackground(config: config, width: pxW, height: pxH) {
+            context.draw(rendered, in: rect)
+            return
+        }
+
+        // CPU fallback when Metal device is unavailable
+        let style = config.style
         let colors = style.stops.map { $0.0.cgColor } as CFArray
         var locations = style.stops.map { $0.1 }
-        let cs = CGColorSpaceCreateDeviceRGB()
-
+        let cs = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
         guard let gradient = CGGradient(colorsSpace: cs, colors: colors, locations: &locations) else { return }
 
-        // Convert angle (degrees) to start/end points within the rect
         let radians = style.angle * .pi / 180
         let dx = cos(radians)
         let dy = sin(radians)
-        let cx = rect.midX
-        let cy = rect.midY
-        // Project to rect edges
         let halfW = rect.width / 2
         let halfH = rect.height / 2
-        let scale = max(abs(dx) > 0.001 ? halfW / abs(dx) : .greatestFiniteMagnitude,
-                        abs(dy) > 0.001 ? halfH / abs(dy) : .greatestFiniteMagnitude)
-        let len = min(scale, hypot(halfW, halfH))
-        let start = CGPoint(x: cx - dx * len, y: cy - dy * len)
-        let end = CGPoint(x: cx + dx * len, y: cy + dy * len)
-
+        let edgeScale = max(
+            abs(dx) > 0.001 ? halfW / abs(dx) : .greatestFiniteMagnitude,
+            abs(dy) > 0.001 ? halfH / abs(dy) : .greatestFiniteMagnitude
+        )
+        let len = min(edgeScale, hypot(halfW, halfH))
+        let start = CGPoint(x: rect.midX - dx * len, y: rect.midY - dy * len)
+        let end = CGPoint(x: rect.midX + dx * len, y: rect.midY + dy * len)
         context.drawLinearGradient(gradient, start: start, end: end, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
     }
 
-    /// Cached mesh gradient renders keyed by "\(colorsHash)_\(width)x\(height)".
-    /// Only accessed from @MainActor (renderMeshGradient requires main thread).
-    private static var meshCache: [String: CGImage] = [:]
-    /// Insertion order for bounded eviction — every entry is a full-size
-    /// bitmap, so without a cap the cache grows with each new output size.
-    private static var meshCacheOrder: [String] = []
-    private static let meshCacheLimit = 4
-
-    /// Clear the mesh gradient cache (call when user changes beautify style or custom background).
-    static func clearMeshCache() {
-        meshCache.removeAll()
-        meshCacheOrder.removeAll()
-    }
-
-    /// Render a SwiftUI MeshGradient offscreen into a CGImage (macOS 15+).
-    /// Must be called from the main thread (uses SwiftUI ImageRenderer).
-    /// Results are cached — repeated calls with the same mesh + size return immediately.
-    @available(macOS 15.0, *)
-    static func renderMeshGradient(_ mesh: MeshGradientDef, width: Int, height: Int) -> CGImage? {
-        let w = max(width, 1)
-        let h = max(height, 1)
-
-        // Build cache key from mesh identity (colors hash) + render dimensions
-        var hasher = Hasher()
-        for c in mesh.colors { hasher.combine(c) }
-        let colorsHash = hasher.finalize()
-        let cacheKey = "\(colorsHash)_\(w)x\(h)"
-
-        if let cached = meshCache[cacheKey] {
-            return cached
+    private static func drawCustomBackground(in rect: NSRect, config: BeautifyConfig, context: CGContext) {
+        if let cached = config.cachedBackgroundCGImage {
+            let drawRect = aspectFillRect(sourceSize: NSSize(width: cached.width, height: cached.height), targetRect: rect)
+            context.saveGState()
+            context.clip(to: rect)
+            context.draw(cached, in: drawRect)
+            context.restoreGState()
+            return
         }
 
-        let swiftUIColors = mesh.colors.map { Color(nsColor: $0) }
-        let view = MeshGradient(
-            width: mesh.width,
-            height: mesh.height,
-            points: mesh.points,
-            colors: swiftUIColors
+        guard let bgImage = config.customBackgroundImage else { return }
+        var imageToDraw = bgImage
+        if config.backgroundBlur > 0,
+           let cgImg = bgImage.cgImage(forProposedRect: nil, context: nil, hints: nil),
+           let blurredCG = applyGaussianBlur(to: cgImg, radius: config.backgroundBlur) {
+            imageToDraw = NSImage(cgImage: blurredCG, size: bgImage.size)
+        }
+        let drawRect = aspectFillRect(sourceSize: imageToDraw.size, targetRect: rect)
+        context.saveGState()
+        context.clip(to: rect)
+        imageToDraw.draw(in: drawRect, from: .zero, operation: .copy, fraction: 1.0)
+        context.restoreGState()
+    }
+
+    private static func aspectFillRect(sourceSize: NSSize, targetRect: NSRect) -> NSRect {
+        guard sourceSize.width > 0, sourceSize.height > 0 else { return targetRect }
+        let fillScale = max(targetRect.width / sourceSize.width, targetRect.height / sourceSize.height)
+        let drawW = sourceSize.width * fillScale
+        let drawH = sourceSize.height * fillScale
+        return NSRect(
+            x: targetRect.minX + (targetRect.width - drawW) / 2,
+            y: targetRect.minY + (targetRect.height - drawH) / 2,
+            width: drawW,
+            height: drawH
         )
-        .frame(width: CGFloat(w), height: CGFloat(h))
-
-        let result: CGImage? = MainActor.assumeIsolated {
-            let renderer = ImageRenderer(content: view)
-            renderer.scale = 1.0
-            return renderer.cgImage
-        }
-
-        if let result = result {
-            meshCache[cacheKey] = result
-            meshCacheOrder.append(cacheKey)
-            while meshCacheOrder.count > meshCacheLimit {
-                let oldest = meshCacheOrder.removeFirst()
-                meshCache.removeValue(forKey: oldest)
-            }
-        }
-        return result
     }
 
-    /// Render a mesh gradient swatch for the picker (cached-friendly small size)
-    @available(macOS 15.0, *)
-    static func renderMeshSwatch(_ mesh: MeshGradientDef, size: CGFloat) -> NSImage? {
-        guard let cgImage = renderMeshGradient(mesh, width: Int(size * 2), height: Int(size * 2)) else { return nil }
-        return NSImage(cgImage: cgImage, size: NSSize(width: size, height: size))
+    // MARK: - Shared Elevation Shadow & Glass Rim
+
+    static func ambientShadowParams(for shadowRadius: CGFloat, isDarkBackground: Bool) -> (blur: CGFloat, offsetY: CGFloat, alpha: CGFloat) {
+        let blur = shadowRadius * 1.5
+        let offsetY = -min(shadowRadius * 0.5, 14)
+        let alpha: CGFloat = isDarkBackground ? 0.45 : 0.22
+        return (blur, offsetY, alpha)
+    }
+
+    static func shadowBleed(for shadowRadius: CGFloat) -> CGFloat {
+        guard shadowRadius > 0 else { return 0 }
+        let ambient = ambientShadowParams(for: shadowRadius, isDarkBackground: false)
+        return ambient.blur + abs(ambient.offsetY)
+    }
+
+    /// Two-layer physical elevation shadow: wide soft ambient shadow + crisp contact shadow.
+    static func drawDualShadow(
+        around rect: NSRect,
+        cornerRadius: CGFloat,
+        shadowRadius: CGFloat,
+        isDarkBackground: Bool
+    ) {
+        guard shadowRadius > 0 else { return }
+        let shape = NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius)
+
+        let ambient = ambientShadowParams(for: shadowRadius, isDarkBackground: isDarkBackground)
+        NSGraphicsContext.saveGraphicsState()
+        let s1 = NSShadow()
+        s1.shadowColor = NSColor.black.withAlphaComponent(ambient.alpha)
+        s1.shadowBlurRadius = ambient.blur
+        s1.shadowOffset = NSSize(width: 0, height: ambient.offsetY)
+        s1.set()
+        NSColor.white.setFill()
+        shape.fill()
+        NSGraphicsContext.restoreGraphicsState()
+
+        NSGraphicsContext.saveGraphicsState()
+        let s2 = NSShadow()
+        s2.shadowColor = NSColor.black.withAlphaComponent(isDarkBackground ? 0.32 : 0.12)
+        s2.shadowBlurRadius = max(2, shadowRadius * 0.25)
+        s2.shadowOffset = NSSize(width: 0, height: -min(shadowRadius * 0.1, 3))
+        s2.set()
+        NSColor.white.setFill()
+        shape.fill()
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    /// Subtle hairline glass bezel that keeps light cards crisp against bright gradients.
+    static func drawGlassRim(
+        around rect: NSRect,
+        cornerRadius: CGFloat,
+        isDarkBackground: Bool
+    ) {
+        if !isDarkBackground {
+            let outerRadius = cornerRadius > 0 ? cornerRadius + 0.25 : 0
+            let outer = NSBezierPath(roundedRect: rect.insetBy(dx: -0.25, dy: -0.25), xRadius: outerRadius, yRadius: outerRadius)
+            outer.lineWidth = 0.5
+            NSColor.black.withAlphaComponent(0.07).setStroke()
+            outer.stroke()
+        }
+
+        let innerInset: CGFloat = 0.5
+        let innerRadius = max(0, cornerRadius - innerInset)
+        let inner = NSBezierPath(roundedRect: rect.insetBy(dx: innerInset, dy: innerInset), xRadius: innerRadius, yRadius: innerRadius)
+        inner.lineWidth = 1.0
+        NSColor.white.withAlphaComponent(isDarkBackground ? 0.22 : 0.65).setStroke()
+        inner.stroke()
+    }
+
+    /// Draw macOS title bar chrome (background, separator, traffic lights) inside a clipped window rect.
+    static func drawWindowChromeBase(in windowRect: NSRect, titleBarHeight: CGFloat = 28) {
+        NSColor(white: 0.97, alpha: 1.0).setFill()
+        NSBezierPath(rect: windowRect).fill()
+
+        let titleBarRect = NSRect(
+            x: windowRect.minX,
+            y: windowRect.maxY - titleBarHeight,
+            width: windowRect.width,
+            height: titleBarHeight
+        )
+        NSColor(white: 0.94, alpha: 1.0).setFill()
+        NSBezierPath(rect: titleBarRect).fill()
+
+        NSColor(white: 0.82, alpha: 1.0).setFill()
+        NSBezierPath(rect: NSRect(x: windowRect.minX, y: titleBarRect.minY - 0.5, width: windowRect.width, height: 0.5)).fill()
+
+        let buttonY = titleBarRect.midY
+        let buttonRadius: CGFloat = 6
+        let buttonStartX = windowRect.minX + 14
+        let buttonSpacing: CGFloat = 20
+
+        let trafficLights: [(NSColor, NSColor)] = [
+            (NSColor(calibratedRed: 1.0, green: 0.38, blue: 0.35, alpha: 1.0),
+             NSColor(calibratedRed: 0.85, green: 0.25, blue: 0.22, alpha: 1.0)),
+            (NSColor(calibratedRed: 1.0, green: 0.75, blue: 0.25, alpha: 1.0),
+             NSColor(calibratedRed: 0.85, green: 0.60, blue: 0.15, alpha: 1.0)),
+            (NSColor(calibratedRed: 0.30, green: 0.80, blue: 0.35, alpha: 1.0),
+             NSColor(calibratedRed: 0.20, green: 0.65, blue: 0.25, alpha: 1.0)),
+        ]
+
+        for (i, (fill, ring)) in trafficLights.enumerated() {
+            let cx = buttonStartX + CGFloat(i) * buttonSpacing
+            let circleRect = NSRect(x: cx - buttonRadius, y: buttonY - buttonRadius, width: buttonRadius * 2, height: buttonRadius * 2)
+            fill.setFill()
+            NSBezierPath(ovalIn: circleRect).fill()
+            ring.setStroke()
+            let border = NSBezierPath(ovalIn: circleRect.insetBy(dx: 0.5, dy: 0.5))
+            border.lineWidth = 0.5
+            border.stroke()
+        }
     }
 
     // MARK: - Bitmap rasterization helpers
 
-    /// Snap a point-space length to whole device pixels at the raster scale.
-    /// The padding slider stores continuous values (e.g. 24.316pt); using them
-    /// raw places the screenshot at a subpixel offset inside the output context,
-    /// so CoreGraphics bilinear-resamples the entire capture — a uniform ~1px
-    /// smear on every text edge. Snapped, the content draw is pixel-exact.
     static func pixelSnapped(_ value: CGFloat, scale: CGFloat) -> CGFloat {
         guard scale > 0 else { return value }
         return (value * scale).rounded() / scale
     }
 
-    /// Native pixel scale of an image (backing CGImage width ÷ point width).
-    /// Closure-based NSImages rasterize at 72dpi, so this reads 1x for them —
-    /// callers wrapping such images should rasterize them first.
     static func pixelScale(of image: NSImage) -> CGFloat {
         guard image.size.width > 0,
             let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
@@ -253,30 +407,22 @@ class BeautifyRenderer {
         return scale > 0 ? scale : 2.0
     }
 
-    /// Rasterize a point-space drawing closure into a CGImage-backed NSImage at
-    /// the source capture's native pixel scale.
-    /// Closure-based NSImages (`NSImage(size:flipped:)`) rasterize at 72dpi (1x)
-    /// when extracted via `cgImage(forProposedRect:)` — every encoding path
-    /// (clipboard PNG, file save, upload, history) extracts that way, which
-    /// silently halved beautified output resolution on retina displays.
     static func renderIntoBitmap(
         pointSize: NSSize,
         sourceScale: CGFloat,
         config: BeautifyConfig,
-        draw: (_ prerenderedMesh: CGImage?) -> Bool
+        draw: (_ prerenderedBg: CGImage?) -> Bool
     ) -> NSImage? {
         let scale = max(1.0, sourceScale)
         let pxW = max(1, Int((pointSize.width * scale).rounded()))
         let pxH = max(1, Int((pointSize.height * scale).rounded()))
 
-        // Mesh prerender runs at pixel dims so the background isn't upscaled.
-        let prerenderedMesh = prerenderBackground(config: config, width: pxW, height: pxH)
+        let prerenderedBg = prerenderBackground(config: config, width: pxW, height: pxH)
         return rasterize(pointSize: pointSize, sourceScale: sourceScale) {
-            draw(prerenderedMesh)
+            draw(prerenderedBg)
         }
     }
 
-    /// Core rasterizer without beautify-specific preparation.
     static func rasterize(pointSize: NSSize, sourceScale: CGFloat, draw: () -> Bool) -> NSImage? {
         let scale = max(1.0, sourceScale)
         let pxW = max(1, Int((pointSize.width * scale).rounded()))
@@ -300,203 +446,83 @@ class BeautifyRenderer {
         return NSImage(cgImage: cg, size: pointSize)
     }
 
-    // MARK: - Window mode (macOS title bar chrome)
+    // MARK: - Window / Snapped / Rounded modes
 
-    private static func renderWindow(image: NSImage, config: BeautifyConfig) -> NSImage {
+    private static func renderCanvas(
+        image: NSImage,
+        config: BeautifyConfig,
+        extraHeight: CGFloat = 0,
+        drawForeground: (_ contentRect: NSRect, _ isDarkBg: Bool) -> Void
+    ) -> NSImage {
         let imgSize = image.size
         let scale = pixelScale(of: image)
         let padding = pixelSnapped(config.padding, scale: scale)
-        let windowCornerRadius = config.cornerRadius
-        let shadowRadius = config.shadowRadius
-        let shadowOffset = min(shadowRadius * 0.3, 8)
-        let titleBarHeight: CGFloat = 28
-
-        let windowWidth = imgSize.width
-        let windowHeight = imgSize.height + titleBarHeight
-
-        let totalWidth = windowWidth + padding * 2
-        let totalHeight = windowHeight + padding * 2
-
-        let result = renderIntoBitmap(
-            pointSize: NSSize(width: totalWidth, height: totalHeight),
-            sourceScale: scale,
-            config: config
-        ) { prerenderedMesh in
-            guard let context = NSGraphicsContext.current?.cgContext else {
-                return false
-            }
-
-            // Gradient background — fill entire canvas, no outer rounding
-            let bgRect = NSRect(x: 0, y: 0, width: totalWidth, height: totalHeight)
-            context.saveGState()
-            drawGradientBackground(in: bgRect, config: config, context: context, prerenderedMesh: prerenderedMesh)
-            context.restoreGState()
-
-            // Window frame position
-            let windowX = padding
-            let windowY = padding
-
-            // Drop shadow
-            if shadowRadius > 0 {
-                let shadow = NSShadow()
-                shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
-                shadow.shadowBlurRadius = shadowRadius
-                shadow.shadowOffset = NSSize(width: 0, height: -shadowOffset)
-                NSGraphicsContext.saveGraphicsState()
-                shadow.set()
-                let windowRect = NSRect(x: windowX, y: windowY, width: windowWidth, height: windowHeight)
-                NSBezierPath(roundedRect: windowRect, xRadius: windowCornerRadius, yRadius: windowCornerRadius).fill()
-                NSGraphicsContext.restoreGraphicsState()
-            }
-
-            // Draw window background clipped
-            let windowRect = NSRect(x: windowX, y: windowY, width: windowWidth, height: windowHeight)
-            context.saveGState()
-            let clipPath = NSBezierPath(roundedRect: windowRect, xRadius: windowCornerRadius, yRadius: windowCornerRadius)
-            clipPath.addClip()
-
-            NSColor(white: 0.97, alpha: 1.0).setFill()
-            NSBezierPath(rect: windowRect).fill()
-
-            // Title bar
-            let titleBarRect = NSRect(x: windowX, y: windowY + windowHeight - titleBarHeight, width: windowWidth, height: titleBarHeight)
-            NSColor(white: 0.94, alpha: 1.0).setFill()
-            NSBezierPath(rect: titleBarRect).fill()
-
-            // Separator
-            NSColor(white: 0.82, alpha: 1.0).setFill()
-            NSBezierPath(rect: NSRect(x: windowX, y: titleBarRect.minY - 0.5, width: windowWidth, height: 0.5)).fill()
-
-            // Traffic lights
-            let buttonY = titleBarRect.midY
-            let buttonRadius: CGFloat = 6
-            let buttonStartX = windowX + 14
-            let buttonSpacing: CGFloat = 20
-
-            let trafficLights: [(NSColor, NSColor)] = [
-                (NSColor(calibratedRed: 1.0, green: 0.38, blue: 0.35, alpha: 1.0),
-                 NSColor(calibratedRed: 0.85, green: 0.25, blue: 0.22, alpha: 1.0)),
-                (NSColor(calibratedRed: 1.0, green: 0.75, blue: 0.25, alpha: 1.0),
-                 NSColor(calibratedRed: 0.85, green: 0.60, blue: 0.15, alpha: 1.0)),
-                (NSColor(calibratedRed: 0.30, green: 0.80, blue: 0.35, alpha: 1.0),
-                 NSColor(calibratedRed: 0.20, green: 0.65, blue: 0.25, alpha: 1.0)),
-            ]
-
-            for (i, (fill, ring)) in trafficLights.enumerated() {
-                let cx = buttonStartX + CGFloat(i) * buttonSpacing
-                let circleRect = NSRect(x: cx - buttonRadius, y: buttonY - buttonRadius, width: buttonRadius * 2, height: buttonRadius * 2)
-                fill.setFill()
-                NSBezierPath(ovalIn: circleRect).fill()
-                ring.setStroke()
-                let border = NSBezierPath(ovalIn: circleRect.insetBy(dx: 0.5, dy: 0.5))
-                border.lineWidth = 0.5
-                border.stroke()
-            }
-
-            // Screenshot image
-            let contentRect = NSRect(x: windowX, y: windowY, width: windowWidth, height: windowHeight - titleBarHeight)
-            image.draw(in: contentRect, from: .zero, operation: .sourceOver, fraction: 1.0)
-
-            context.restoreGState()
-
-            return true
-        }
-        return result ?? image
-    }
-
-    // MARK: - Snapped window mode (native window chrome, no synthetic title bar)
-
-    /// Renders a snapped window: the image already contains the native window chrome
-    /// (title bar, traffic lights, rounded corners). We just place it on the gradient
-    /// background with a drop shadow — no synthetic elements needed.
-    private static func renderSnappedWindow(image: NSImage, config: BeautifyConfig) -> NSImage {
-        let imgSize = image.size
-        let scale = pixelScale(of: image)
-        let padding = pixelSnapped(config.padding, scale: scale)
-        let shadowRadius = config.shadowRadius
-        let shadowOffset = min(shadowRadius * 0.3, 8)
-        // macOS window corner radius is 10pt (not used in rendering, informational)
+        let isDarkBg = !config.isCustomBackground && config.style.isDark
 
         let totalWidth = imgSize.width + padding * 2
-        let totalHeight = imgSize.height + padding * 2
+        let totalHeight = imgSize.height + extraHeight + padding * 2
 
         let result = renderIntoBitmap(
             pointSize: NSSize(width: totalWidth, height: totalHeight),
             sourceScale: scale,
             config: config
-        ) { prerenderedMesh in
+        ) { prerenderedBg in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
 
-            // Gradient background
             let bgRect = NSRect(x: 0, y: 0, width: totalWidth, height: totalHeight)
             context.saveGState()
-            drawGradientBackground(in: bgRect, config: config, context: context, prerenderedMesh: prerenderedMesh)
+            drawGradientBackground(in: bgRect, config: config, context: context, prerenderedMesh: prerenderedBg)
             context.restoreGState()
 
-            let imageRect = NSRect(x: padding, y: padding, width: imgSize.width, height: imgSize.height)
-
-            // Draw the window image with shadow on top of the gradient.
-            // The image has transparent corners, so the gradient shows through naturally.
-            if shadowRadius > 0 {
-                let shadow = NSShadow()
-                shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
-                shadow.shadowBlurRadius = shadowRadius
-                shadow.shadowOffset = NSSize(width: 0, height: -shadowOffset)
-                shadow.set()
-            }
-            image.draw(in: imageRect, from: .zero, operation: .sourceOver, fraction: 1.0)
-
+            let contentRect = NSRect(x: padding, y: padding, width: imgSize.width, height: imgSize.height + extraHeight)
+            drawForeground(contentRect, isDarkBg)
             return true
         }
         return result ?? image
     }
 
-    // MARK: - Rounded mode (just rounded corners, no title bar)
+    private static func renderWindow(image: NSImage, config: BeautifyConfig) -> NSImage {
+        let titleBarHeight: CGFloat = 28
+        return renderCanvas(image: image, config: config, extraHeight: titleBarHeight) { windowRect, isDarkBg in
+            guard let context = NSGraphicsContext.current?.cgContext else { return }
+            drawDualShadow(around: windowRect, cornerRadius: config.cornerRadius, shadowRadius: config.shadowRadius, isDarkBackground: isDarkBg)
+
+            context.saveGState()
+            NSBezierPath(roundedRect: windowRect, xRadius: config.cornerRadius, yRadius: config.cornerRadius).addClip()
+            drawWindowChromeBase(in: windowRect, titleBarHeight: titleBarHeight)
+            let contentRect = NSRect(x: windowRect.minX, y: windowRect.minY, width: windowRect.width, height: windowRect.height - titleBarHeight)
+            image.draw(in: contentRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+            context.restoreGState()
+
+            drawGlassRim(around: windowRect, cornerRadius: config.cornerRadius, isDarkBackground: isDarkBg)
+        }
+    }
+
+    private static func renderSnappedWindow(image: NSImage, config: BeautifyConfig) -> NSImage {
+        return renderCanvas(image: image, config: config) { imageRect, isDarkBg in
+            if config.shadowRadius > 0 {
+                let ambient = ambientShadowParams(for: config.shadowRadius, isDarkBackground: isDarkBg)
+                let shadow = NSShadow()
+                shadow.shadowColor = NSColor.black.withAlphaComponent(ambient.alpha)
+                shadow.shadowBlurRadius = ambient.blur
+                shadow.shadowOffset = NSSize(width: 0, height: ambient.offsetY)
+                shadow.set()
+            }
+            image.draw(in: imageRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+        }
+    }
 
     private static func renderRounded(image: NSImage, config: BeautifyConfig) -> NSImage {
-        let imgSize = image.size
-        let scale = pixelScale(of: image)
-        let padding = pixelSnapped(config.padding, scale: scale)
-        let cornerRadius = config.cornerRadius
-        let shadowRadius = config.shadowRadius
-        let shadowOffset = min(shadowRadius * 0.3, 8)
+        return renderCanvas(image: image, config: config) { imageRect, isDarkBg in
+            guard let context = NSGraphicsContext.current?.cgContext else { return }
+            drawDualShadow(around: imageRect, cornerRadius: config.cornerRadius, shadowRadius: config.shadowRadius, isDarkBackground: isDarkBg)
 
-        let totalWidth = imgSize.width + padding * 2
-        let totalHeight = imgSize.height + padding * 2
-
-        let result = renderIntoBitmap(
-            pointSize: NSSize(width: totalWidth, height: totalHeight),
-            sourceScale: scale,
-            config: config
-        ) { prerenderedMesh in
-            guard let context = NSGraphicsContext.current?.cgContext else {
-                return false
-            }
-
-            // Gradient background — fill entire canvas, no outer rounding
-            let bgRect = NSRect(x: 0, y: 0, width: totalWidth, height: totalHeight)
             context.saveGState()
-            drawGradientBackground(in: bgRect, config: config, context: context, prerenderedMesh: prerenderedMesh)
-            context.restoreGState()
-
-            let imageRect = NSRect(x: padding, y: padding, width: imgSize.width, height: imgSize.height)
-
-            // Draw image with rounded corners + shadow in one pass
-            context.saveGState()
-            if shadowRadius > 0 {
-                context.setShadow(offset: CGSize(width: 0, height: -shadowOffset),
-                                  blur: shadowRadius,
-                                  color: NSColor.black.withAlphaComponent(0.35).cgColor)
-            }
-            // Begin a transparency layer so the shadow is cast by the clipped image shape
-            context.beginTransparencyLayer(auxiliaryInfo: nil)
-            NSBezierPath(roundedRect: imageRect, xRadius: cornerRadius, yRadius: cornerRadius).addClip()
+            NSBezierPath(roundedRect: imageRect, xRadius: config.cornerRadius, yRadius: config.cornerRadius).addClip()
             image.draw(in: imageRect, from: .zero, operation: .sourceOver, fraction: 1.0)
-            context.endTransparencyLayer()
             context.restoreGState()
 
-            return true
+            drawGlassRim(around: imageRect, cornerRadius: config.cornerRadius, isDarkBackground: isDarkBg)
         }
-        return result ?? image
     }
 }

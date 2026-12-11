@@ -19,6 +19,10 @@ final class OverlayAppearanceState {
         let value = UserDefaults.standard.object(forKey: "beautifyShadowRadius") as? Double
         return value != nil ? CGFloat(value!) : 20
     }()
+    var beautifyGrain: CGFloat = {
+        let value = UserDefaults.standard.object(forKey: "beautifyGrain") as? Double
+        return value != nil ? CGFloat(value!) : 13
+    }()
     var beautifyBgRadius: CGFloat = {
         let value = UserDefaults.standard.object(forKey: "beautifyBgRadius") as? Double
         return value != nil ? CGFloat(value!) : 8
@@ -106,6 +110,14 @@ extension OverlayView {
         set {
             if appearanceState.beautifyShadowRadius != newValue { markDocumentEdited() }
             appearanceState.beautifyShadowRadius = newValue
+        }
+    }
+
+    var beautifyGrain: CGFloat {
+        get { appearanceState.beautifyGrain }
+        set {
+            if appearanceState.beautifyGrain != newValue { markDocumentEdited() }
+            appearanceState.beautifyGrain = newValue
         }
     }
 

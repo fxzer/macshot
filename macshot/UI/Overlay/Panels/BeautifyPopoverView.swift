@@ -85,6 +85,12 @@ final class BeautifyPopoverView: NSView {
                 UserDefaults.standard.set(Double(value), forKey: "beautifyBgBlur")
                 self?.overlayView?.refreshBeautifyRendering()
             }
+        } else {
+            addSlider(L("Grain"), value: overlayView.beautifyGrain, range: 0...35) { [weak self] value in
+                self?.overlayView?.beautifyGrain = value
+                UserDefaults.standard.set(Double(value), forKey: "beautifyGrain")
+                self?.overlayView?.refreshBeautifyRendering()
+            }
         }
 
         let picker = BeautifyBackgroundPickerView(selectedIndex: overlayView.beautifyStyleIndex, columns: 8, horizontalPadding: 0)

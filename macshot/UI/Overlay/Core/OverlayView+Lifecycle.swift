@@ -162,6 +162,8 @@ extension OverlayView {
             UserDefaults.standard.object(forKey: "beautifyCornerRadius") as? Double ?? 10)
         beautifyShadowRadius = CGFloat(
             UserDefaults.standard.object(forKey: "beautifyShadowRadius") as? Double ?? 20)
+        beautifyGrain = CGFloat(
+            UserDefaults.standard.object(forKey: "beautifyGrain") as? Double ?? 13)
         beautifyBgRadius = CGFloat(
             UserDefaults.standard.object(forKey: "beautifyBgRadius") as? Double ?? 8)
         previewState.lineStylePerTool.removeAll()

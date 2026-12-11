@@ -126,7 +126,8 @@ class DetachedEditorWindowController: NSObject, NSWindowDelegate {
             mode: BeautifyMode(rawValue: UserDefaults.standard.integer(forKey: "beautifyMode")) ?? .window,
             padding: CGFloat(UserDefaults.standard.object(forKey: "beautifyPadding") as? Double ?? 48),
             cornerRadius: CGFloat(UserDefaults.standard.object(forKey: "beautifyCornerRadius") as? Double ?? 10),
-            shadowRadius: CGFloat(UserDefaults.standard.object(forKey: "beautifyShadowRadius") as? Double ?? 20)
+            shadowRadius: CGFloat(UserDefaults.standard.object(forKey: "beautifyShadowRadius") as? Double ?? 20),
+            grainIntensity: CGFloat(UserDefaults.standard.object(forKey: "beautifyGrain") as? Double ?? 13) / 1000.0
         )
         let initialLogicalSize = OverlayView.editorLogicalSize(
             for: imgSize,

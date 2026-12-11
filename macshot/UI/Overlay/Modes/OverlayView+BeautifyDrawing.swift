@@ -2,8 +2,7 @@ import AppKit
 
 extension OverlayView {
     private static func beautifyShadowBleed(for config: BeautifyConfig) -> CGFloat {
-        let shadowOffset = min(config.shadowRadius * 0.4, 10)
-        return config.shadowRadius + shadowOffset
+        BeautifyRenderer.shadowBleed(for: config.shadowRadius)
     }
 
     func prepareBeautifyBackgroundCache() {
@@ -28,6 +27,7 @@ extension OverlayView {
             padding: beautifyPadding,
             cornerRadius: beautifyCornerRadius,
             shadowRadius: beautifyShadowRadius,
+            grainIntensity: beautifyGrain / 1000.0,
             bgRadius: 0,
             isWindowSnap: selectionIsWindowSnap,
             customBackgroundImage: beautifyStyleIndex == -1 ? customBeautifyBackground : nil,
@@ -102,11 +102,10 @@ extension OverlayView {
         let pad = BeautifyRenderer.pixelSnapped(config.padding, scale: backingScale)
         let cornerRadius = config.isWindowSnap ? 10 : config.cornerRadius  // native macOS corner radius for snapped windows
         let shadowRadius = config.shadowRadius
-        let shadowOffset = min(shadowRadius * 0.4, 10)
+        let isDarkBg = !config.isCustomBackground && config.style.isDark
 
         // Compute the expanded frame around the selection.
-        // Shadow extends downward (negative Y in AppKit), so expand the origin down.
-        let shadowBleed = shadowRadius + shadowOffset
+        let shadowBleed = BeautifyRenderer.shadowBleed(for: shadowRadius)
         let expandedRect: NSRect
         if config.mode == .window && !config.isWindowSnap {
             let titleBarH: CGFloat = 28
@@ -160,8 +159,11 @@ extension OverlayView {
         let bgPath = NSBezierPath(
             roundedRect: bgRect, xRadius: config.bgRadius, yRadius: config.bgRadius)
         bgPath.addClip()
+        let bgPxW = max(1, Int((bgRect.width * backingScale).rounded()))
+        let bgPxH = max(1, Int((bgRect.height * backingScale).rounded()))
+        let prerenderedBg = BeautifyRenderer.prerenderBackground(config: config, width: bgPxW, height: bgPxH)
         BeautifyRenderer.drawGradientBackground(
-            in: bgRect, config: config, context: context.cgContext)
+            in: bgRect, config: config, context: context.cgContext, prerenderedMesh: prerenderedBg)
         context.cgContext.restoreGState()
 
         // Compute the image rect inside the expanded frame
@@ -196,16 +198,11 @@ extension OverlayView {
 
         // Drop shadow (not for snapped windows — handled via transparency layer below)
         if shadowRadius > 0 && !config.isWindowSnap {
-            NSGraphicsContext.saveGraphicsState()
-            let shadow = NSShadow()
-            shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
-            shadow.shadowBlurRadius = shadowRadius
-            shadow.shadowOffset = NSSize(width: 0, height: -shadowOffset)
-            shadow.set()
-            NSColor.white.setFill()
-            NSBezierPath(roundedRect: windowRect, xRadius: cornerRadius, yRadius: cornerRadius)
-                .fill()
-            NSGraphicsContext.restoreGraphicsState()
+            BeautifyRenderer.drawDualShadow(
+                around: windowRect,
+                cornerRadius: cornerRadius,
+                shadowRadius: shadowRadius,
+                isDarkBackground: isDarkBg)
         }
 
         if config.isWindowSnap {
@@ -215,10 +212,11 @@ extension OverlayView {
 
             // Drop shadow from the window shape
             if shadowRadius > 0 {
+                let ambient = BeautifyRenderer.ambientShadowParams(for: shadowRadius, isDarkBackground: isDarkBg)
                 let shadow = NSShadow()
-                shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
-                shadow.shadowBlurRadius = shadowRadius
-                shadow.shadowOffset = NSSize(width: 0, height: -shadowOffset)
+                shadow.shadowColor = NSColor.black.withAlphaComponent(ambient.alpha)
+                shadow.shadowBlurRadius = ambient.blur
+                shadow.shadowOffset = NSSize(width: 0, height: ambient.offsetY)
                 shadow.set()
             }
 
@@ -254,56 +252,7 @@ extension OverlayView {
             NSBezierPath(roundedRect: windowRect, xRadius: cornerRadius, yRadius: cornerRadius)
                 .addClip()
 
-            // Window background
-            NSColor(white: 0.97, alpha: 1.0).setFill()
-            NSBezierPath(rect: windowRect).fill()
-
-            // Title bar
-            let titleBarRect = NSRect(
-                x: windowRect.minX, y: windowRect.maxY - titleBarH, width: windowRect.width,
-                height: titleBarH)
-            NSColor(white: 0.94, alpha: 1.0).setFill()
-            NSBezierPath(rect: titleBarRect).fill()
-
-            // Separator
-            NSColor(white: 0.82, alpha: 1.0).setFill()
-            NSBezierPath(
-                rect: NSRect(
-                    x: windowRect.minX, y: titleBarRect.minY - 0.5, width: windowRect.width,
-                    height: 0.5)
-            ).fill()
-
-            // Traffic lights
-            let buttonY = titleBarRect.midY
-            let buttonRadius: CGFloat = 6
-            let buttonStartX = windowRect.minX + 14
-            let buttonSpacing: CGFloat = 20
-            let trafficLights: [(NSColor, NSColor)] = [
-                (
-                    NSColor(calibratedRed: 1.0, green: 0.38, blue: 0.35, alpha: 1.0),
-                    NSColor(calibratedRed: 0.85, green: 0.25, blue: 0.22, alpha: 1.0)
-                ),
-                (
-                    NSColor(calibratedRed: 1.0, green: 0.75, blue: 0.25, alpha: 1.0),
-                    NSColor(calibratedRed: 0.85, green: 0.60, blue: 0.15, alpha: 1.0)
-                ),
-                (
-                    NSColor(calibratedRed: 0.30, green: 0.80, blue: 0.35, alpha: 1.0),
-                    NSColor(calibratedRed: 0.20, green: 0.65, blue: 0.25, alpha: 1.0)
-                ),
-            ]
-            for (i, (fill, ring)) in trafficLights.enumerated() {
-                let cx = buttonStartX + CGFloat(i) * buttonSpacing
-                let circleRect = NSRect(
-                    x: cx - buttonRadius, y: buttonY - buttonRadius, width: buttonRadius * 2,
-                    height: buttonRadius * 2)
-                fill.setFill()
-                NSBezierPath(ovalIn: circleRect).fill()
-                ring.setStroke()
-                let border = NSBezierPath(ovalIn: circleRect.insetBy(dx: 0.5, dy: 0.5))
-                border.lineWidth = 0.5
-                border.stroke()
-            }
+            BeautifyRenderer.drawWindowChromeBase(in: windowRect, titleBarHeight: titleBarH)
 
             // Draw screenshot in content area (clipped to window shape), with effects if active
             if let image = screenshotImage {
@@ -327,6 +276,10 @@ extension OverlayView {
             }
 
             context.cgContext.restoreGState()
+            BeautifyRenderer.drawGlassRim(
+                around: windowRect,
+                cornerRadius: cornerRadius,
+                isDarkBackground: isDarkBg)
         } else {
             // Rounded mode — just rounded corners on the image
             context.cgContext.saveGState()
@@ -335,7 +288,7 @@ extension OverlayView {
 
             if let image = screenshotImage {
                 let drawImage = effectsActive ? effectsProcessedScreenshot(image) : image
-                drawImage.draw(in: imageRect, from: selectionRect, operation: .copy, fraction: 1.0)
+                drawImage.draw(in: imageRect, from: selectionRect, operation: .sourceOver, fraction: 1.0)
             }
 
             // Draw annotations shifted to preview position (including current live annotation)
@@ -353,6 +306,10 @@ extension OverlayView {
             }
 
             context.cgContext.restoreGState()
+            BeautifyRenderer.drawGlassRim(
+                around: imageRect,
+                cornerRadius: cornerRadius,
+                isDarkBackground: isDarkBg)
         }
 
         context.restoreGraphicsState()

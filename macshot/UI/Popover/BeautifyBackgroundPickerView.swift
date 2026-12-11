@@ -17,10 +17,7 @@ final class BeautifyBackgroundPickerView: NSView {
     private let swatchSize: CGFloat = 28
     private let gap: CGFloat = 4
     private let hasCustomImage: Bool
-    private let gradients: [NSGradient?] = beautifyStyles.map {
-        NSGradient(colors: $0.stops.map(\.0), atLocations: $0.stops.map(\.1), colorSpace: .deviceRGB)
-    }
-    private var meshImages = Array<NSImage?>(repeating: nil, count: beautifyStyles.count)
+    private var swatchImages = Array<NSImage?>(repeating: nil, count: beautifyStyles.count)
     private var cachedThumbnail: NSImage?
     private let plusIcon: NSImage?
 
@@ -134,13 +131,14 @@ final class BeautifyBackgroundPickerView: NSView {
         let style = beautifyStyles[index]
         let rect = rect(for: index)
         let path = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
-        if #available(macOS 15.0, *), let mesh = style.meshDef {
-            if meshImages[index] == nil {
-                meshImages[index] = BeautifyRenderer.renderMeshSwatch(mesh, size: swatchSize)
-            }
-            drawImage(meshImages[index], in: rect, clippedBy: path)
-        } else {
-            gradients[index]?.draw(in: path, angle: style.angle - 90)
+        if swatchImages[index] == nil {
+            let scale = window?.backingScaleFactor ?? 2.0
+            swatchImages[index] = BeautifyRenderer.renderStyleSwatch(at: index, size: swatchSize, scale: scale)
+        }
+        if let swatch = swatchImages[index] {
+            drawImage(swatch, in: rect, clippedBy: path)
+        } else if let grad = NSGradient(colors: style.stops.map(\.0), atLocations: style.stops.map(\.1), colorSpace: .displayP3) {
+            grad.draw(in: path, angle: style.angle - 90)
         }
         if index == selectedIndex {
             drawSelectionRing(around: rect)
@@ -245,7 +243,7 @@ final class BeautifyBackgroundPickerView: NSView {
     }
 
     private func clearCachedImages() {
-        meshImages = Array(repeating: nil, count: meshImages.count)
+        swatchImages = Array(repeating: nil, count: swatchImages.count)
         cachedThumbnail = nil
     }
 }

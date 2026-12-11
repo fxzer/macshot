@@ -58,13 +58,12 @@ class GradientPickerView: NSView {
         for (i, style) in styles.enumerated() {
             let sr = rectForIndex(idx)
             let path = NSBezierPath(roundedRect: sr, xRadius: 6, yRadius: 6)
-            if #available(macOS 15.0, *), let mesh = style.meshDef,
-               let img = BeautifyRenderer.renderMeshSwatch(mesh, size: swSize) {
+            if let img = BeautifyRenderer.renderStyleSwatch(at: i, size: swSize, scale: window?.backingScaleFactor ?? 2.0) {
                 NSGraphicsContext.saveGraphicsState()
                 path.addClip()
                 img.draw(in: sr, from: .zero, operation: .sourceOver, fraction: 1.0)
                 NSGraphicsContext.restoreGraphicsState()
-            } else if let grad = NSGradient(colors: style.stops.map { $0.0 }, atLocations: style.stops.map { $0.1 }, colorSpace: .deviceRGB) {
+            } else if let grad = NSGradient(colors: style.stops.map { $0.0 }, atLocations: style.stops.map { $0.1 }, colorSpace: .displayP3) {
                 grad.draw(in: path, angle: style.angle - 90)
             }
             if i == selectedIndex {
