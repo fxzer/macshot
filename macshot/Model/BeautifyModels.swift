@@ -331,6 +331,13 @@ let beautifyStyles: [BeautifyStyle] = [
 
 /// Configuration for beautify effect rendering
 struct BeautifyConfig {
+    /// Sentinel style index for a user-picked custom image background.
+    static let customImageStyleIndex = -1
+    /// Sentinel style index for the current Mac desktop wallpaper background.
+    static let wallpaperStyleIndex = -2
+    /// UserDefaults key remembering the last selected gradient preset when switching away to wallpaper/custom.
+    static let lastGradientStyleIndexKey = "beautifyLastGradientStyleIndex"
+
     var mode: BeautifyMode = .window
     var styleIndex: Int = 0
     var padding: CGFloat = 48        // 16..96
@@ -339,13 +346,29 @@ struct BeautifyConfig {
     var grainIntensity: CGFloat = 0.013 // 0..0.035 (UI slider 0..35)
     var bgRadius: CGFloat = 8        // 0..30 (outer background corner radius)
     var isWindowSnap: Bool = false   // true = selection came from window snap, skip synthetic title bar
-    var customBackgroundImage: NSImage?  // custom image background (nil = use gradient)
-    var backgroundBlur: CGFloat = 0      // 0..50 blur radius for custom background
-    /// Pre-rendered CGImage of custom background (with blur applied). Set via `prepareBackgroundCache()`.
+    var customBackgroundImage: NSImage?  // custom or wallpaper image background (nil = use gradient)
+    var backgroundBlur: CGFloat = 0      // 0..50 blur radius for image background
+    /// Pre-rendered CGImage of custom/wallpaper background (with blur applied). Set via `prepareBackgroundCache()`.
     var cachedBackgroundCGImage: CGImage?
 
-    /// Whether a custom background image is active
+    /// Whether an image background (custom or wallpaper) is active.
     var isCustomBackground: Bool { customBackgroundImage != nil }
+
+    /// Whether the selected background mode is a custom user-picked image.
+    var isCustomImageBackground: Bool { styleIndex == Self.customImageStyleIndex }
+
+    /// Whether the selected background mode is the local Mac wallpaper.
+    var isWallpaperBackground: Bool { styleIndex == Self.wallpaperStyleIndex }
+
+    /// Whether the selected background mode uses a raster image rather than a procedural gradient.
+    var usesImageBackground: Bool { isCustomImageBackground || isWallpaperBackground }
+
+    /// Clamps any raw index into a valid gradient preset index.
+    static func normalizedGradientIndex(_ index: Int) -> Int {
+        let count = beautifyStyles.count
+        guard count > 0 else { return 0 }
+        return ((index % count) + count) % count
+    }
 
     /// Pre-render the custom background image (with blur) into a CGImage for fast drawing.
     /// Call once when the image or blur changes, not on every draw.
@@ -366,8 +389,6 @@ struct BeautifyConfig {
 
     /// Convenience: the resolved style from styles array
     var style: BeautifyStyle {
-        let count = beautifyStyles.count
-        let idx = ((styleIndex % count) + count) % count
-        return beautifyStyles[idx]
+        return beautifyStyles[Self.normalizedGradientIndex(styleIndex)]
     }
 }

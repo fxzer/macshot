@@ -198,11 +198,17 @@ extension OverlayView {
     func applyBeautifyStyleSelection(_ index: Int) {
         beautifyStyleIndex = index
         UserDefaults.standard.set(index, forKey: "beautifyStyleIndex")
+        if index >= 0 {
+            UserDefaults.standard.set(BeautifyConfig.normalizedGradientIndex(index), forKey: BeautifyConfig.lastGradientStyleIndexKey)
+        }
+        cachedBeautifyBgCGImage = nil
         BeautifyRenderer.clearBackgroundCache()
         if index >= 0 {
             customBeautifyBackground = nil
-        } else {
+        } else if index == BeautifyConfig.customImageStyleIndex {
             loadCustomBeautifyBackground()
+        } else if index == BeautifyConfig.wallpaperStyleIndex {
+            loadWallpaperBeautifyBackground()
         }
         // Structural change: update frame/bounds
         if isEditorMode {
@@ -214,10 +220,10 @@ extension OverlayView {
 
     func applyCustomBeautifyBackground(_ image: NSImage) {
         _ = BeautifyBackgroundStore.saveImage(image)
+        beautifyStyleIndex = BeautifyConfig.customImageStyleIndex
+        UserDefaults.standard.set(BeautifyConfig.customImageStyleIndex, forKey: "beautifyStyleIndex")
         customBeautifyBackground = image
         prepareBeautifyBackgroundCache()
-        beautifyStyleIndex = -1
-        UserDefaults.standard.set(-1, forKey: "beautifyStyleIndex")
         BeautifyRenderer.clearBackgroundCache()
         // Structural change: update frame/bounds
         if isEditorMode {

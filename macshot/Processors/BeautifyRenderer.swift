@@ -27,13 +27,14 @@ class BeautifyRenderer {
     }
 
     /// Release GPU/IOSurface caches held by `sharedCIContext` without lazily initializing it,
-    /// and evict full-size procedural background canvases to reclaim memory after capture/editing.
+    /// and evict full-size procedural background canvases and cached wallpapers to reclaim memory.
     static func clearCachesIfInitialized() {
         ciContextLock.lock()
         let ctx = _sharedCIContext
         ciContextLock.unlock()
         ctx?.clearCaches()
         clearBackgroundCache()
+        BeautifyWallpaperProvider.clearCache()
     }
 
     /// Apply Gaussian blur to a CGImage and return the blurred result.

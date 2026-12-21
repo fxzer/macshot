@@ -5,8 +5,22 @@ extension OverlayView {
         BeautifyRenderer.shadowBleed(for: config.shadowRadius)
     }
 
+    var activeBeautifyBackgroundImage: NSImage? {
+        switch beautifyStyleIndex {
+        case BeautifyConfig.customImageStyleIndex:
+            return customBeautifyBackground
+        case BeautifyConfig.wallpaperStyleIndex:
+            return wallpaperBeautifyBackground
+        default:
+            return nil
+        }
+    }
+
     func prepareBeautifyBackgroundCache() {
-        guard let background = customBeautifyBackground else { return }
+        guard let background = activeBeautifyBackgroundImage else {
+            cachedBeautifyBgCGImage = nil
+            return
+        }
         var config = BeautifyConfig(
             customBackgroundImage: background,
             backgroundBlur: beautifyBackgroundBlur)
@@ -15,12 +29,18 @@ extension OverlayView {
     }
 
     var beautifyConfig: BeautifyConfig {
-        if beautifyStyleIndex == -1 && customBeautifyBackground == nil,
+        if beautifyStyleIndex == BeautifyConfig.customImageStyleIndex && customBeautifyBackground == nil,
             let image = BeautifyBackgroundStore.loadImage()
         {
             customBeautifyBackground = image
             prepareBeautifyBackgroundCache()
+        } else if beautifyStyleIndex == BeautifyConfig.wallpaperStyleIndex && wallpaperBeautifyBackground == nil,
+            let image = BeautifyWallpaperProvider.cachedImage(for: window?.screen)
+        {
+            wallpaperBeautifyBackground = image
+            prepareBeautifyBackgroundCache()
         }
+        let activeBackground = activeBeautifyBackgroundImage
         return BeautifyConfig(
             mode: beautifyMode,
             styleIndex: beautifyStyleIndex,
@@ -30,9 +50,9 @@ extension OverlayView {
             grainIntensity: beautifyGrain / 1000.0,
             bgRadius: 0,
             isWindowSnap: selectionIsWindowSnap,
-            customBackgroundImage: beautifyStyleIndex == -1 ? customBeautifyBackground : nil,
+            customBackgroundImage: activeBackground,
             backgroundBlur: beautifyBackgroundBlur,
-            cachedBackgroundCGImage: beautifyStyleIndex == -1 ? cachedBeautifyBgCGImage : nil)
+            cachedBackgroundCGImage: activeBackground != nil ? cachedBeautifyBgCGImage : nil)
     }
 
     static func editorLogicalSize(

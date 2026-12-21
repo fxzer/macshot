@@ -341,10 +341,7 @@ extension OverlayView {
         case .beautify:
             toggleBeautify()
         case .beautifyStyle:
-            beautifyStyleIndex = (beautifyStyleIndex + 1) % beautifyStyles.count
-            UserDefaults.standard.set(beautifyStyleIndex, forKey: "beautifyStyleIndex")
-            BeautifyRenderer.clearBackgroundCache()
-            needsDisplay = true
+            cycleBeautifyStyle(delta: 1)
         case .delayCapture:
             break
         case .cancel:
@@ -760,6 +757,9 @@ extension OverlayView {
 
     func toggleBeautify() {
         beautifyEnabled.toggle()
+        if beautifyEnabled && beautifyStyleIndex == BeautifyConfig.wallpaperStyleIndex {
+            loadWallpaperBeautifyBackground()
+        }
         showStateHint(
             message: L("Beautify") + " ",
             statusText: beautifyEnabled ? L("Status enabled") : L("Status disabled"),

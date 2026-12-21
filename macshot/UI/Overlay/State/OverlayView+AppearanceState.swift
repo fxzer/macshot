@@ -28,6 +28,9 @@ final class OverlayAppearanceState {
         return value != nil ? CGFloat(value!) : 8
     }()
     var customBeautifyBackground: NSImage?
+    var wallpaperBeautifyBackground: NSImage?
+    var wallpaperLoadGeneration: Int = 0
+    var isLoadingWallpaperBackground: Bool = false
     var beautifyBackgroundBlur: CGFloat =
         UserDefaults.standard.object(forKey: "beautifyBgBlur") as? CGFloat ?? 0
     var cachedBeautifyBgCGImage: CGImage?
@@ -134,8 +137,31 @@ extension OverlayView {
         set {
             if appearanceState.customBeautifyBackground !== newValue { markDocumentEdited() }
             appearanceState.customBeautifyBackground = newValue
-            cachedBeautifyBgCGImage = nil
+            if beautifyStyleIndex == BeautifyConfig.customImageStyleIndex {
+                cachedBeautifyBgCGImage = nil
+            }
         }
+    }
+
+    var wallpaperBeautifyBackground: NSImage? {
+        get { appearanceState.wallpaperBeautifyBackground }
+        set {
+            if appearanceState.wallpaperBeautifyBackground !== newValue { markDocumentEdited() }
+            appearanceState.wallpaperBeautifyBackground = newValue
+            if beautifyStyleIndex == BeautifyConfig.wallpaperStyleIndex {
+                cachedBeautifyBgCGImage = nil
+            }
+        }
+    }
+
+    var wallpaperLoadGeneration: Int {
+        get { appearanceState.wallpaperLoadGeneration }
+        set { appearanceState.wallpaperLoadGeneration = newValue }
+    }
+
+    var isLoadingWallpaperBackground: Bool {
+        get { appearanceState.isLoadingWallpaperBackground }
+        set { appearanceState.isLoadingWallpaperBackground = newValue }
     }
 
     var beautifyBackgroundBlur: CGFloat {

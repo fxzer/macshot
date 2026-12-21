@@ -19,6 +19,8 @@ final class BeautifyBackgroundPickerView: NSView {
     private let hasCustomImage: Bool
     private var swatchImages = Array<NSImage?>(repeating: nil, count: beautifyStyles.count)
     private var cachedThumbnail: NSImage?
+    private var wallpaperThumbnail: NSImage?
+    private let wallpaperIcon: NSImage?
     private let plusIcon: NSImage?
 
     var selectedIndex: Int
@@ -26,12 +28,29 @@ final class BeautifyBackgroundPickerView: NSView {
     var onCustomImage: (() -> Void)?
     var onRemoveCustomImage: (() -> Void)?
 
-    init(selectedIndex: Int, columns: Int, horizontalPadding: CGFloat, verticalPadding: CGFloat = 8) {
+    private var wallpaperSlotIndex: Int { beautifyStyles.count }
+    private var customImageSlotIndex: Int { beautifyStyles.count + 1 }
+    private var addImageSlotIndex: Int { beautifyStyles.count + 1 + (hasCustomImage ? 1 : 0) }
+    private var totalSlots: Int { addImageSlotIndex + 1 }
+
+    init(
+        selectedIndex: Int,
+        columns: Int,
+        horizontalPadding: CGFloat,
+        verticalPadding: CGFloat = 8,
+        wallpaperImage: NSImage? = nil
+    ) {
         self.selectedIndex = selectedIndex
         self.columns = columns
         self.horizontalPadding = horizontalPadding
         self.verticalPadding = verticalPadding
         self.hasCustomImage = BeautifyBackgroundStore.hasCustomBackground()
+        if let icon = NSImage(systemSymbolName: "desktopcomputer", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 13, weight: .medium)) {
+            self.wallpaperIcon = tintedBeautifyPickerImage(icon, color: ToolbarLayout.iconColor)
+        } else {
+            self.wallpaperIcon = nil
+        }
         if let icon = NSImage(systemSymbolName: "photo.badge.plus", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 14, weight: .medium)) {
             self.plusIcon = tintedBeautifyPickerImage(icon, color: ToolbarLayout.iconColor)
@@ -39,11 +58,20 @@ final class BeautifyBackgroundPickerView: NSView {
             self.plusIcon = nil
         }
 
-        let total = beautifyStyles.count + (hasCustomImage ? 1 : 0) + 1
+        let total = beautifyStyles.count + 1 + (hasCustomImage ? 1 : 0) + 1
         let rows = Int(ceil(Double(total) / Double(columns)))
         let width = horizontalPadding * 2 + CGFloat(columns) * swatchSize + CGFloat(columns - 1) * gap
         let height = verticalPadding * 2 + CGFloat(rows) * swatchSize + CGFloat(max(0, rows - 1)) * gap
         super.init(frame: NSRect(x: 0, y: 0, width: width, height: height))
+
+        if let wallpaperImage {
+            self.wallpaperThumbnail = makeSquareThumbnail(from: wallpaperImage)
+        }
+    }
+
+    func setWallpaperThumbnail(_ image: NSImage?) {
+        wallpaperThumbnail = image.map { makeSquareThumbnail(from: $0) }
+        needsDisplay = true
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -71,24 +99,26 @@ final class BeautifyBackgroundPickerView: NSView {
         for index in 0..<beautifyStyles.count {
             drawStyle(at: index)
         }
-        if let thumbnail = customBackgroundThumbnail() {
-            drawImageSwatch(thumbnail, at: beautifyStyles.count, selected: selectedIndex == -1)
+        drawWallpaperSwatch(at: wallpaperSlotIndex, selected: selectedIndex == BeautifyConfig.wallpaperStyleIndex)
+        if hasCustomImage, let thumbnail = customBackgroundThumbnail() {
+            drawImageSwatch(thumbnail, at: customImageSlotIndex, selected: selectedIndex == BeautifyConfig.customImageStyleIndex)
         }
-        drawAddImageSwatch(at: beautifyStyles.count + (hasCustomImage ? 1 : 0))
+        drawAddImageSwatch(at: addImageSlotIndex)
     }
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         let point = convert(event.locationInWindow, from: nil)
-        let total = beautifyStyles.count + (hasCustomImage ? 1 : 0) + 1
-        for slot in 0..<total where rect(for: slot).contains(point) {
-            switch slot {
-            case beautifyStyles.count where hasCustomImage:
-                selectedIndex = -1
-                onSelect?(-1)
-            case total - 1:
+        for slot in 0..<totalSlots where rect(for: slot).contains(point) {
+            if slot == wallpaperSlotIndex {
+                selectedIndex = BeautifyConfig.wallpaperStyleIndex
+                onSelect?(BeautifyConfig.wallpaperStyleIndex)
+            } else if hasCustomImage && slot == customImageSlotIndex {
+                selectedIndex = BeautifyConfig.customImageStyleIndex
+                onSelect?(BeautifyConfig.customImageStyleIndex)
+            } else if slot == addImageSlotIndex {
                 onCustomImage?()
-            default:
+            } else {
                 guard slot < beautifyStyles.count else { return }
                 selectedIndex = slot
                 onSelect?(slot)
@@ -109,7 +139,7 @@ final class BeautifyBackgroundPickerView: NSView {
     @discardableResult
     func handlePickerKey(_ event: NSEvent) -> Bool {
         let isDelete = event.keyCode == 51 || event.keyCode == 117
-        if isDelete, selectedIndex == -1, hasCustomImage {
+        if isDelete, selectedIndex == BeautifyConfig.customImageStyleIndex, hasCustomImage {
             onRemoveCustomImage?()
             return true
         }
@@ -141,6 +171,29 @@ final class BeautifyBackgroundPickerView: NSView {
             grad.draw(in: path, angle: style.angle - 90)
         }
         if index == selectedIndex {
+            drawSelectionRing(around: rect)
+        }
+    }
+
+    private func drawWallpaperSwatch(at index: Int, selected: Bool) {
+        let rect = rect(for: index)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
+        if let wallpaperThumbnail {
+            drawImage(wallpaperThumbnail, in: rect, clippedBy: path)
+        } else {
+            ToolbarLayout.iconColor.withAlphaComponent(0.15).setFill()
+            path.fill()
+            if let wallpaperIcon {
+                let iconRect = NSRect(
+                    x: rect.midX - wallpaperIcon.size.width / 2,
+                    y: rect.midY - wallpaperIcon.size.height / 2,
+                    width: wallpaperIcon.size.width,
+                    height: wallpaperIcon.size.height
+                )
+                wallpaperIcon.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 0.78)
+            }
+        }
+        if selected {
             drawSelectionRing(around: rect)
         }
     }
@@ -189,10 +242,18 @@ final class BeautifyBackgroundPickerView: NSView {
 
     @discardableResult
     private func moveSelection(for keyCode: UInt16) -> Bool {
-        let selectable = beautifyStyles.count + (hasCustomImage ? 1 : 0)
+        let selectable = beautifyStyles.count + 1 + (hasCustomImage ? 1 : 0)
         guard selectable > 0 else { return false }
 
-        let currentSlot = selectedIndex == -1 ? beautifyStyles.count : max(0, min(selectedIndex, beautifyStyles.count - 1))
+        let currentSlot: Int
+        if selectedIndex == BeautifyConfig.wallpaperStyleIndex {
+            currentSlot = wallpaperSlotIndex
+        } else if selectedIndex == BeautifyConfig.customImageStyleIndex && hasCustomImage {
+            currentSlot = customImageSlotIndex
+        } else {
+            currentSlot = max(0, min(selectedIndex, beautifyStyles.count - 1))
+        }
+
         let targetSlot: Int?
         switch keyCode {
         case 123:
@@ -208,7 +269,13 @@ final class BeautifyBackgroundPickerView: NSView {
         }
 
         guard let targetSlot else { return false }
-        selectedIndex = hasCustomImage && targetSlot == beautifyStyles.count ? -1 : targetSlot
+        if targetSlot == wallpaperSlotIndex {
+            selectedIndex = BeautifyConfig.wallpaperStyleIndex
+        } else if hasCustomImage && targetSlot == customImageSlotIndex {
+            selectedIndex = BeautifyConfig.customImageStyleIndex
+        } else {
+            selectedIndex = targetSlot
+        }
         onSelect?(selectedIndex)
         needsDisplay = true
         return true
@@ -223,21 +290,34 @@ final class BeautifyBackgroundPickerView: NSView {
         return rowStart + min(currentSlot % columns, rowCount - 1)
     }
 
+    private func makeSquareThumbnail(from image: NSImage) -> NSImage {
+        let thumbnail = NSImage(size: NSSize(width: swatchSize, height: swatchSize))
+        thumbnail.lockFocus()
+        let srcW = image.size.width
+        let srcH = image.size.height
+        if srcW > 0, srcH > 0 {
+            let fillScale = max(swatchSize / srcW, swatchSize / srcH)
+            let drawW = srcW * fillScale
+            let drawH = srcH * fillScale
+            let drawRect = NSRect(
+                x: (swatchSize - drawW) / 2,
+                y: (swatchSize - drawH) / 2,
+                width: drawW,
+                height: drawH
+            )
+            image.draw(in: drawRect, from: NSRect(origin: .zero, size: image.size), operation: .copy, fraction: 1)
+        }
+        thumbnail.unlockFocus()
+        return thumbnail
+    }
+
     private func customBackgroundThumbnail() -> NSImage? {
         if let cachedThumbnail { return cachedThumbnail }
         guard
             let image = BeautifyBackgroundStore.loadImage()
         else { return nil }
 
-        let thumbnail = NSImage(size: NSSize(width: swatchSize, height: swatchSize))
-        thumbnail.lockFocus()
-        image.draw(
-            in: NSRect(origin: .zero, size: thumbnail.size),
-            from: NSRect(origin: .zero, size: image.size),
-            operation: .copy,
-            fraction: 1
-        )
-        thumbnail.unlockFocus()
+        let thumbnail = makeSquareThumbnail(from: image)
         cachedThumbnail = thumbnail
         return thumbnail
     }
@@ -245,5 +325,6 @@ final class BeautifyBackgroundPickerView: NSView {
     private func clearCachedImages() {
         swatchImages = Array(repeating: nil, count: swatchImages.count)
         cachedThumbnail = nil
+        wallpaperThumbnail = nil
     }
 }

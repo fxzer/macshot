@@ -153,6 +153,10 @@ extension OverlayView {
         colorWheel.dismiss()
         beautifyEnabled = false
         effectsEnabled = false
+        wallpaperLoadGeneration += 1
+        isLoadingWallpaperBackground = false
+        wallpaperBeautifyBackground = nil
+        cachedBeautifyBgCGImage = nil
         beautifyStyleIndex = UserDefaults.standard.integer(forKey: "beautifyStyleIndex")
         beautifyMode =
             BeautifyMode(rawValue: UserDefaults.standard.integer(forKey: "beautifyMode")) ?? .window

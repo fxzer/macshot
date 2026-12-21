@@ -246,6 +246,9 @@ class DetachedEditorWindowController: NSObject, NSWindowDelegate {
         if !annotations.isEmpty { view.setAnnotations(annotations) }
         // Expand document view if beautify is already enabled
         view.updateEditorFrameForBeautify()
+        if view.beautifyEnabled && view.beautifyStyleIndex == BeautifyConfig.wallpaperStyleIndex {
+            view.loadWallpaperBeautifyBackground()
+        }
 
         // Snapshot undo depth as the "clean" state for unsaved changes detection
         savedDocumentRevision = view.documentRevision

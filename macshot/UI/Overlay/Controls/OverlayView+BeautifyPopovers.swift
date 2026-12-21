@@ -13,10 +13,17 @@ extension OverlayView {
             anchorRect: anchorRect,
             fallbackPoint: NSPoint(x: anchorRect.midX, y: anchorRect.midY)
         )
+        loadWallpaperBeautifyBackground(refreshIfInactive: false)
     }
 
     func showBeautifyGradientPopover(anchorView: NSView? = nil, anchorRect: NSRect = .zero) {
-        let picker = BeautifyBackgroundPickerView(selectedIndex: beautifyStyleIndex, columns: 6, horizontalPadding: 8)
+        let picker = BeautifyBackgroundPickerView(
+            selectedIndex: beautifyStyleIndex,
+            columns: 6,
+            horizontalPadding: 8,
+            wallpaperImage: BeautifyWallpaperProvider.cachedThumbnail(for: window?.screen, size: 28)
+                ?? wallpaperBeautifyBackground
+        )
         picker.onSelect = { [weak self] index in
             self?.applyBeautifyStyleSelection(index)
         }
@@ -38,6 +45,7 @@ extension OverlayView {
             anchorRect: anchorRect,
             fallbackPoint: NSPoint(x: anchorRect.midX, y: anchorRect.midY)
         )
+        loadWallpaperBeautifyBackground(refreshIfInactive: false)
     }
 
     /// Beautify style shortcuts.
@@ -65,18 +73,24 @@ extension OverlayView {
         return true
     }
 
+    func lastBeautifyGradientIndex() -> Int {
+        let saved = UserDefaults.standard.object(forKey: BeautifyConfig.lastGradientStyleIndexKey) as? Int ?? 0
+        return BeautifyConfig.normalizedGradientIndex(saved)
+    }
+
     func cycleBeautifyStyle(delta: Int) {
         let hasCustom = BeautifyBackgroundStore.hasCustomBackground()
-        let count = beautifyStyles.count + (hasCustom ? 1 : 0)
-        guard count > 0 else { return }
+        var order = Array(0..<beautifyStyles.count)
+        order.append(BeautifyConfig.wallpaperStyleIndex)
+        if hasCustom {
+            order.append(BeautifyConfig.customImageStyleIndex)
+        }
+        guard !order.isEmpty else { return }
 
-        let currentSlot = beautifyStyleIndex == -1
-            ? beautifyStyles.count
-            : max(0, min(beautifyStyleIndex, beautifyStyles.count - 1))
-        var nextSlot = (currentSlot + delta) % count
-        if nextSlot < 0 { nextSlot += count }
-        let index = hasCustom && nextSlot == beautifyStyles.count ? -1 : nextSlot
-        applyBeautifyStyleSelection(index)
+        let currentPos = order.firstIndex(of: beautifyStyleIndex) ?? 0
+        var nextPos = (currentPos + delta) % order.count
+        if nextPos < 0 { nextPos += order.count }
+        applyBeautifyStyleSelection(order[nextPos])
     }
 
     func pickCustomBeautifyBackground(completion: (() -> Void)? = nil) {
@@ -105,10 +119,69 @@ extension OverlayView {
         prepareBeautifyBackgroundCache()
     }
 
+    func loadWallpaperBeautifyBackground(
+        forceRefresh: Bool = false,
+        refreshIfInactive: Bool = true,
+        completion: (() -> Void)? = nil
+    ) {
+        if !forceRefresh, let cached = BeautifyWallpaperProvider.cachedImage(for: window?.screen) {
+            let changed = wallpaperBeautifyBackground == nil
+            wallpaperBeautifyBackground = cached
+            if beautifyStyleIndex == BeautifyConfig.wallpaperStyleIndex {
+                prepareBeautifyBackgroundCache()
+                if changed || refreshIfInactive {
+                    refreshBeautifyRendering()
+                }
+            }
+            if let picker = PopoverHelper.findContentView(BeautifyBackgroundPickerView.self) {
+                picker.setWallpaperThumbnail(
+                    BeautifyWallpaperProvider.cachedThumbnail(for: window?.screen, size: 28) ?? cached
+                )
+            }
+            completion?()
+            return
+        }
+
+        if isLoadingWallpaperBackground && !forceRefresh {
+            return
+        }
+
+        wallpaperLoadGeneration += 1
+        let generation = wallpaperLoadGeneration
+        isLoadingWallpaperBackground = true
+
+        BeautifyWallpaperProvider.loadWallpaper(for: window?.screen, forceRefresh: forceRefresh) { [weak self] image in
+            guard let self else { return }
+            guard self.wallpaperLoadGeneration == generation else { return }
+            self.isLoadingWallpaperBackground = false
+
+            guard let image else {
+                if self.beautifyStyleIndex == BeautifyConfig.wallpaperStyleIndex && self.beautifyEnabled {
+                    self.showOverlayError(L("Could not load system wallpaper"))
+                }
+                completion?()
+                return
+            }
+
+            self.wallpaperBeautifyBackground = image
+            if let picker = PopoverHelper.findContentView(BeautifyBackgroundPickerView.self) {
+                picker.setWallpaperThumbnail(
+                    BeautifyWallpaperProvider.cachedThumbnail(for: self.window?.screen, size: 28) ?? image
+                )
+            }
+            if self.beautifyStyleIndex == BeautifyConfig.wallpaperStyleIndex {
+                self.prepareBeautifyBackgroundCache()
+                self.refreshBeautifyRendering()
+            }
+            completion?()
+        }
+    }
+
     func removeCustomBeautifyBackgroundSelection() {
-        let fallbackIndex = max(0, beautifyStyles.count - 1)
+        let fallbackIndex = lastBeautifyGradientIndex()
         BeautifyBackgroundStore.removeImage()
         customBeautifyBackground = nil
+        cachedBeautifyBgCGImage = nil
         beautifyStyleIndex = fallbackIndex
         UserDefaults.standard.set(fallbackIndex, forKey: "beautifyStyleIndex")
         refreshBeautifyRendering()

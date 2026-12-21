@@ -59,6 +59,54 @@ final class BeautifyPopoverView: NSView {
             currentY += 34
         }
 
+        let hasCustomImage = BeautifyBackgroundStore.hasCustomBackground()
+        let isWallpaper = overlayView.beautifyStyleIndex == BeautifyConfig.wallpaperStyleIndex
+        let isCustomImage = overlayView.beautifyStyleIndex == BeautifyConfig.customImageStyleIndex
+        let isImageBackground = isWallpaper || isCustomImage
+
+        let bgLabels = hasCustomImage
+            ? [L("Gradient"), L("Wallpaper"), L("Custom")]
+            : [L("Gradient"), L("Wallpaper")]
+        let selectedBgSegment = isWallpaper ? 1 : (isCustomImage && hasCustomImage ? 2 : 0)
+        let bgSegmented = makeOverlaySegmented(bgLabels, selected: selectedBgSegment) { [weak self] index in
+            guard let self, let overlayView = self.overlayView else { return }
+            let targetIndex: Int
+            if index == 1 {
+                targetIndex = BeautifyConfig.wallpaperStyleIndex
+            } else if index == 2 && hasCustomImage {
+                targetIndex = BeautifyConfig.customImageStyleIndex
+            } else {
+                targetIndex = overlayView.lastBeautifyGradientIndex()
+            }
+            overlayView.applyBeautifyStyleSelection(targetIndex)
+            self.rebuild()
+        }
+        bgSegmented.cell?.refusesFirstResponder = true
+        let refreshButtonWidth: CGFloat = isWallpaper ? 28 : 0
+        let bgSegmentedWidth = contentWidth - 28 - (isWallpaper ? refreshButtonWidth + 6 : 0)
+        bgSegmented.frame = NSRect(x: 14, y: currentY, width: bgSegmentedWidth, height: 24)
+        addSubview(bgSegmented)
+
+        if isWallpaper {
+            let refreshButton = NSButton(frame: NSRect(
+                x: 14 + bgSegmentedWidth + 6,
+                y: currentY,
+                width: refreshButtonWidth,
+                height: 24
+            ))
+            refreshButton.bezelStyle = .rounded
+            refreshButton.isBordered = true
+            refreshButton.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: L("Refresh Wallpaper"))
+            refreshButton.imagePosition = .imageOnly
+            refreshButton.toolTip = L("Refresh Wallpaper")
+            refreshButton.cell?.refusesFirstResponder = true
+            refreshButton.bindOverlayAction { [weak self] _ in
+                self?.overlayView?.loadWallpaperBeautifyBackground(forceRefresh: true)
+            }
+            addSubview(refreshButton)
+        }
+        currentY += 34
+
         addSlider(L("Padding"), value: overlayView.beautifyPadding, range: 16...96) { [weak self] value in
             self?.overlayView?.beautifyPadding = value
             UserDefaults.standard.set(Double(value), forKey: "beautifyPadding")
@@ -79,7 +127,7 @@ final class BeautifyPopoverView: NSView {
             self?.overlayView?.refreshBeautifyRendering()
         }
 
-        if overlayView.beautifyStyleIndex == -1 {
+        if isImageBackground {
             addSlider(L("Blur"), value: overlayView.beautifyBackgroundBlur, range: 0...50) { [weak self] value in
                 self?.overlayView?.beautifyBackgroundBlur = value
                 UserDefaults.standard.set(Double(value), forKey: "beautifyBgBlur")
@@ -93,12 +141,20 @@ final class BeautifyPopoverView: NSView {
             }
         }
 
-        let picker = BeautifyBackgroundPickerView(selectedIndex: overlayView.beautifyStyleIndex, columns: 8, horizontalPadding: 0)
+        let picker = BeautifyBackgroundPickerView(
+            selectedIndex: overlayView.beautifyStyleIndex,
+            columns: 8,
+            horizontalPadding: 0,
+            wallpaperImage: BeautifyWallpaperProvider.cachedThumbnail(for: overlayView.window?.screen, size: 28)
+                ?? overlayView.wallpaperBeautifyBackground
+        )
         picker.onSelect = { [weak self] index in
-            let wasCustom = self?.overlayView?.beautifyStyleIndex == -1
+            let prevIndex = self?.overlayView?.beautifyStyleIndex ?? 0
+            let prevCategory = min(prevIndex, 0)
+            let nextCategory = min(index, 0)
             self?.overlayView?.applyBeautifyStyleSelection(index)
-            // Only rebuild when the blur slider appears/disappears.
-            if wasCustom != (index == -1) {
+            // Rebuild when switching between gradient, wallpaper, and custom image modes.
+            if prevCategory != nextCategory {
                 self?.rebuild()
             }
         }
