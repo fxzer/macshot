@@ -1,4 +1,5 @@
 import AppKit
+import CoreML
 import Vision
 
 enum VisionOCR {
@@ -24,26 +25,32 @@ enum VisionOCR {
         }
     }
 
-    /// `preferredRecognitionLanguages` filtered down to what this OS supports
-    /// for the given level (older systems support fewer languages).
-    static func recognitionLanguages(for level: VNRequestTextRecognitionLevel) -> [String] {
-        let probe = VNRecognizeTextRequest()
-        probe.recognitionLevel = level
-        let supported = (try? probe.supportedRecognitionLanguages()) ?? []
-        return preferredRecognitionLanguages.filter { supported.contains($0) }
-    }
-
     static func makeTextRecognitionRequest(
         level: VNRequestTextRecognitionLevel = .accurate,
+        revision: Int? = nil,
         completionHandler: @escaping (VNRequest, Error?) -> Void
     ) -> VNRecognizeTextRequest {
         let request = VNRecognizeTextRequest(completionHandler: completionHandler)
         request.recognitionLevel = level
-        // Language correction is meaningless at `.fast` and adds cost — disable it.
-        request.usesLanguageCorrection = (level == .accurate)
-        request.recognitionLanguages = recognitionLanguages(for: level)
-        if #available(macOS 13.0, *) {
-            request.automaticallyDetectsLanguage = false
+        if let revision { request.revision = revision }
+        request.usesLanguageCorrection = level == .accurate
+        let supported = (try? request.supportedRecognitionLanguages()) ?? []
+        request.recognitionLanguages = preferredRecognitionLanguages.filter(supported.contains)
+        request.automaticallyDetectsLanguage = false
+        return request
+    }
+
+    private static func makeRetryRequest(revision: Int?) -> VNRecognizeTextRequest {
+        let request = makeTextRecognitionRequest(revision: revision) { _, _ in }
+        request.usesLanguageCorrection = false
+        if #available(macOS 14.0, *) {
+            let devices = try? request.supportedComputeStageDevices[.main]
+            for case let .cpu(cpu) in devices ?? [] {
+                request.setComputeDevice(.cpu(cpu), for: .main)
+                break
+            }
+        } else {
+            request.usesCPUOnly = true
         }
         return request
     }
@@ -59,12 +66,52 @@ enum VisionOCR {
         timeout: TimeInterval = recognitionTimeout,
         completion: @escaping (Result<String, Error>) -> Void
     ) {
-        perform(makeTextRecognitionRequest(level: level) { _, _ in }, on: cgImage, timeout: timeout) { result in
-            completion(result.map { observations in
-                observations.compactMap {
-                    ($0 as? VNRecognizedTextObservation)?.topCandidates(1).first?.string
-                }.joined(separator: "\n")
-            })
+        recognizeWithFallback(level: level, timeout: timeout, recognize: { request, limit, finish in
+            perform(request, on: cgImage, timeout: limit) { result in
+                finish(result.map { observations in
+                    observations.compactMap {
+                        ($0 as? VNRecognizedTextObservation)?.topCandidates(1).first?.string
+                    }.joined(separator: "\n")
+                })
+            }
+        }, completion: completion)
+    }
+
+    /// 两次识别共用原有超时预算。每次 perform 只回调一次，超时后的迟到结果会被丢弃。
+    static func recognizeWithFallback(
+        level: VNRequestTextRecognitionLevel,
+        timeout: TimeInterval,
+        recognize: @escaping (VNRecognizeTextRequest, TimeInterval, @escaping (Result<String, Error>) -> Void) -> Void,
+        completion: @escaping (Result<String, Error>) -> Void
+    ) {
+        guard level == .accurate else {
+            recognize(makeTextRecognitionRequest(level: level) { _, _ in }, timeout, completion)
+            return
+        }
+        // macOS 27.2 上第三版冷启动曾阻塞同进程后续请求。第二版仍支持精确中英文识别。
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        let compatibilityRevision = VNRecognizeTextRequest.supportedRevisions.contains(2) ? 2 : nil
+        let useCompatibilityModel = os.majorVersion == 27 && os.minorVersion == 2
+        let request = makeTextRecognitionRequest(revision: useCompatibilityModel ? compatibilityRevision : nil) { _, _ in }
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        recognize(request, min(5, timeout / 2)) { result in
+            guard case .failure = result else {
+                completion(result)
+                return
+            }
+            let fallback = makeRetryRequest(revision: compatibilityRevision)
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else {
+                completion(.failure(RecognitionTimeoutError(seconds: timeout)))
+                return
+            }
+            recognize(fallback, remaining) { retry in
+                if case .failure(let error) = retry, error is RecognitionTimeoutError {
+                    completion(.failure(RecognitionTimeoutError(seconds: timeout)))
+                } else {
+                    completion(retry)
+                }
+            }
         }
     }
 

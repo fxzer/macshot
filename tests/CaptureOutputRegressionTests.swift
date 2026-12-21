@@ -61,6 +61,7 @@ struct CaptureOutputRegressionTests {
         try await testPendingHistoryActions(in: root.appendingPathComponent("history-pending"))
         try await testHistoryVersionAndBudget(in: root.appendingPathComponent("history-version"))
         try await testSharePreparation()
+        testOCRRecovery()
         try await testVisionCancellation()
         testManualSettlement()
         testStripRendering()
@@ -359,6 +360,58 @@ struct CaptureOutputRegressionTests {
         let encoded = NSBitmapImageRep(data: try Data(contentsOf: url))
         precondition(encoded?.pixelsWide == 51 && encoded?.pixelsHigh == 27)
         print("分享：主线程接收完整 PNG，重复请求忽略，取消排队不写盘，取消已写盘请求会清理临时文件")
+    }
+
+    private static func testOCRRecovery() {
+        let readerError = NSError(domain: "TextRecognition.CRImageReaderError", code: 1)
+        let timeout = VisionOCR.RecognitionTimeoutError(seconds: 5)
+        for failure in [readerError as Error, timeout] {
+            var attempts: [VNRecognizeTextRequest] = []
+            var outputs: [String] = []
+            VisionOCR.recognizeWithFallback(level: .accurate, timeout: 20, recognize: { request, limit, finish in
+                precondition(request.recognitionLevel == .accurate)
+                precondition(!request.automaticallyDetectsLanguage)
+                attempts.append(request)
+                if attempts.count == 1 {
+                    precondition(limit == 5 && request.usesLanguageCorrection)
+                    finish(.failure(failure))
+                } else {
+                    precondition(limit > 0 && limit <= 20 && !request.usesLanguageCorrection)
+                    precondition(request !== attempts[0])
+                    if VNRecognizeTextRequest.supportedRevisions.contains(2) {
+                        precondition(request.revision == 2)
+                    }
+                    finish(.success("截图 MacShot"))
+                }
+            }) { result in
+                outputs.append(try! result.get())
+            }
+            precondition(attempts.count == 2 && outputs == ["截图 MacShot"])
+        }
+
+        var attempts = 0
+        VisionOCR.recognizeWithFallback(level: .accurate, timeout: 20, recognize: { _, _, finish in
+            attempts += 1
+            finish(.success(""))
+        }) { result in
+            precondition((try? result.get()) == "")
+        }
+        precondition(attempts == 1, "空白选区不应重试")
+
+        var completions = 0
+        attempts = 0
+        VisionOCR.recognizeWithFallback(level: .accurate, timeout: 20, recognize: { _, limit, finish in
+            attempts += 1
+            finish(.failure(VisionOCR.RecognitionTimeoutError(seconds: limit)))
+        }) { result in
+            guard case .failure(let error as VisionOCR.RecognitionTimeoutError) = result else {
+                preconditionFailure("连续超时应返回超时错误")
+            }
+            precondition(error.seconds == 20)
+            completions += 1
+        }
+        precondition(attempts == 2 && completions == 1)
+        print("OCR：系统读图错误和超时仅重试一次，空结果不重试，连续超时只报告一次总时限")
     }
 
     @MainActor
