@@ -228,16 +228,33 @@ class ScreenCaptureManager {
             let allExcluded = Set(excludingWindowNumbers)
 
             // 1. 优先使用 CoreGraphics 显存直接快照（完整保留原生窗口阴影、毛玻璃与激活状态）
-            var fastCaptures: [ScreenCapture] = []
-            var allSucceeded = true
-            for screen in screens {
-                guard let displayID = screenDisplayID(for: screen),
-                      let cgImage = await WindowListDisplaySnapshot.captureDisplayInBackground(displayID, excludingWindowIDs: allExcluded) else {
-                    allSucceeded = false
-                    break
-                }
-                fastCaptures.append(ScreenCapture(screen: screen, asset: makeAsset(screen: screen, image: cgImage)))
+            let captureRequests = screens.enumerated().compactMap { index, screen in
+                screenDisplayID(for: screen).map { (index, screen, $0) }
             }
+            let capturedImages = await withTaskGroup(of: (Int, CGImage?).self) { group in
+                for (index, _, displayID) in captureRequests {
+                    group.addTask {
+                        let image = await WindowListDisplaySnapshot.captureDisplayInBackground(
+                            displayID,
+                            excludingWindowIDs: allExcluded
+                        )
+                        return (index, image)
+                    }
+                }
+
+                var images: [Int: CGImage] = [:]
+                for await (index, image) in group {
+                    if let image { images[index] = image }
+                }
+                return images
+            }
+            let fastCaptures = captureRequests.compactMap { index, screen, _ in
+                capturedImages[index].map {
+                    ScreenCapture(screen: screen, asset: makeAsset(screen: screen, image: $0))
+                }
+            }
+            let allSucceeded = captureRequests.count == screens.count
+                && fastCaptures.count == screens.count
 
             if allSucceeded && !fastCaptures.isEmpty {
                 CaptureDiagnostics.log(
