@@ -65,33 +65,41 @@ extension OverlayView {
         needsDisplay = true
     }
 
-    func applyColorToSelectedAnnotation(clearGradient: Bool = true) {
-        guard !selectedAnnotations.isEmpty else { return }
-        for ann in selectedAnnotations {
-            if clearGradient {
-                ann.strokeGradient = nil
-                ann.color = opacityAppliedColor(for: ann.tool)
-            } else if ann.strokeGradient != nil {
-                let alpha: CGFloat = (ann.tool == .marker || ann.tool == .measure) ? 1.0 : currentColorOpacity
-                ann.color = ann.color.withAlphaComponent(alpha)
-            } else {
-                ann.color = opacityAppliedColor(for: ann.tool)
-            }
-            if ann.tool == .pixelate || ann.tool == .blur {
-                if ann.censorMode != .solid {
-                    ann.sourceImage = ann.sourceImage ?? screenshotImage
-                    ann.sourceImageBounds = captureDrawRect
-                }
+    func applySolidColor(_ color: NSColor) {
+        toolOptionsRowView?.ensureSnapshot()
+        let isCensor = editsCensorColor
+        if isCensor {
+            toolState.censor.color = color.withAlphaComponent(1)
+        } else {
+            drawPaintMode = .solid
+            currentColor = color
+            applyColorToTextIfEditing()
+        }
+        for ann in selectedAnnotations where ann.isCensorMask == isCensor {
+            if isCensor && ann.censorMode != .solid { continue }
+            ann.strokeGradient = nil
+            ann.color = opacityAppliedColor(for: ann.tool)
+            if isCensor {
                 ann.bakedBlurNSImage = nil
                 ann.bakePixelate()
             }
+        }
+        toolOptionsRowView?.updateSwatchColors()
+        if !selectedAnnotations.isEmpty { invalidateCommittedAnnotationRendering() }
+    }
+
+    func applyOpacityToSelectedAnnotations() {
+        guard !selectedAnnotations.isEmpty else { return }
+        for ann in selectedAnnotations where !ann.isCensorMask {
+            let alpha: CGFloat = (ann.tool == .marker || ann.tool == .measure) ? 1 : currentColorOpacity
+            ann.color = ann.color.withAlphaComponent(alpha)
         }
         toolOptionsRowView?.updateSwatchColors()
         invalidateCommittedAnnotationRendering()
     }
 
     func applyGradientToSelectedAnnotations(_ gradient: AnnotationGradient) {
-        let targets = selectedAnnotations.filter { $0.tool != .text }
+        let targets = selectedAnnotations.filter { $0.tool != .text && !$0.isCensorMask }
         guard !targets.isEmpty else { return }
         for ann in targets {
             let alpha: CGFloat = (ann.tool == .marker || ann.tool == .measure) ? 1.0 : currentColorOpacity
@@ -103,7 +111,7 @@ extension OverlayView {
     }
 
     func applyRandomGradientToSelectedAnnotations() {
-        let targets = selectedAnnotations.filter { $0.tool != .text }
+        let targets = selectedAnnotations.filter { $0.tool != .text && !$0.isCensorMask }
         guard !targets.isEmpty else { return }
         for ann in targets {
             let grad = AnnotationGradient.nextRandom(for: ann.tool)
@@ -149,11 +157,12 @@ extension OverlayView {
         }
     }
 
-    /// Returns currentColor with opacity applied for tools that respect it.
-    /// Marker uses a fixed alpha in its draw method; loupe/measure/pixelate/blur are color-independent.
+    /// 打码始终使用独立的不透明颜色，其余工具沿用各自的透明度规则。
     func opacityAppliedColor(for tool: AnnotationTool) -> NSColor {
         switch tool {
-        case .marker, .loupe, .measure, .pixelate, .blur:
+        case .pixelate, .blur:
+            return toolState.censor.color
+        case .marker, .loupe, .measure:
             return currentColor
         default:
             return annotationColor

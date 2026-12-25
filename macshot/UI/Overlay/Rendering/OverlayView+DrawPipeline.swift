@@ -23,7 +23,7 @@ extension OverlayView {
         }
 
         if colorWheel.isVisible {
-            colorWheel.draw(currentColor: currentColor)
+            colorWheel.draw(currentColor: editingColor)
         }
 
         if !suppressBackdropUntilCapture, state == .idle {

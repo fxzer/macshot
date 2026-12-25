@@ -133,11 +133,11 @@ extension OverlayView {
                 currentColorOpacity = 1.0
                 OverlayView.lastUsedOpacity = 1.0
                 UserDefaults.standard.set(1.0, forKey: "lastUsedColorOpacity")
-                if selectedColorSlot >= 0 && selectedColorSlot < customColors.count {
-                    customColors[selectedColorSlot] = result.color.withAlphaComponent(1.0)
+                let palette = toolState.drawing
+                if palette.customColors.indices.contains(palette.selectedSlot) {
+                    palette.customColors[palette.selectedSlot] = result.color.withAlphaComponent(1.0)
                     saveCustomColors()
-                    let nextSlot = selectedColorSlot + 1
-                    if nextSlot < customColors.count { selectedColorSlot = nextSlot }
+                    if palette.selectedSlot + 1 < palette.customColors.count { palette.selectedSlot += 1 }
                 }
                 showColorCopiedHint(String(format: L("Set color %@"), result.hex), colorString: result.hex)
                 rebuildToolbarLayout()

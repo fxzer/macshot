@@ -145,6 +145,12 @@ extension ToolOptionsRowView {
     }
 
     func applyPaintState(to swatch: PaintSwatchButton, tool: AnnotationTool?, ov: OverlayView) {
+        if ov.editsCensorColor {
+            swatch.solidColor = editingAnnotation?.color ?? ov.toolState.censor.color
+            swatch.gradient = nil
+            swatch.isRandomGradient = false
+            return
+        }
         if let ann = editingAnnotation {
             swatch.solidColor = ann.color
             swatch.gradient = ann.strokeGradient

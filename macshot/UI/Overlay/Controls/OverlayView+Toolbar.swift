@@ -198,7 +198,7 @@ extension OverlayView {
         if let idx = bottomButtons.firstIndex(where: {
             if case .color = $0.action { return true } else { return false }
         }) {
-            bottomButtons[idx].bgColor = currentColor
+            bottomButtons[idx].bgColor = editingColor
             bottomStripView?.updateState(from: bottomButtons)
             if idx < (bottomStripView?.buttonViews.count ?? 0) {
                 let buttonView = bottomStripView?.buttonViews[idx]
@@ -373,7 +373,7 @@ extension OverlayView {
         let buttonModelT0 = CFAbsoluteTimeGetCurrent()
         let movableAnnotations = annotations.contains { $0.isMovable }
         bottomButtons = ToolbarLayout.bottomButtons(
-            selectedTool: currentTool, selectedColor: currentColor,
+            selectedTool: currentTool, selectedColor: editingColor,
             beautifyEnabled: beautifyEnabled, beautifyStyleIndex: beautifyStyleIndex,
             hasAnnotations: movableAnnotations,
             effectsActive: effectsActive,

@@ -15,7 +15,7 @@ extension OverlayView {
     }
 
     func saveCustomColors() {
-        let hexArray = customColors.map { color -> String in
+        let hexArray = toolState.drawing.customColors.map { color -> String in
             guard let c = color else { return "" }
             return colorToHexString(c)
         }

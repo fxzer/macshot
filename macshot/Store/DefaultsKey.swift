@@ -23,6 +23,8 @@ enum DefaultsKey {
     static let lastSelectionScreenFrame = "lastSelectionScreenFrame"
 
     // Censor tool (pixelate/blur/solid)
+    static let lastUsedColor = "lastUsedColor"
+    static let censorColor = "censorColor"
     static let censorMode = "censorMode"
     static let censorTextOnly = "censorTextOnly"
 

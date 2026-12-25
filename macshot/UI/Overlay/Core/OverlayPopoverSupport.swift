@@ -128,7 +128,7 @@ extension OverlayView {
             selectionRect: selectionRect,
             captureDrawRect: captureDrawRect,
             redactTool: redactTool,
-            color: currentColor,
+            color: redactTool == .pixelate ? toolState.censor.color : currentColor,
             sourceImage: currentTool == .pixelate ? screenshotImage : nil
         )
     }

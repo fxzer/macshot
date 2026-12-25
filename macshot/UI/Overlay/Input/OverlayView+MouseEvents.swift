@@ -121,12 +121,8 @@ extension OverlayView {
             // Sticky color wheel: click to pick a color
             if colorWheel.isVisible && colorWheel.isSticky {
                 colorWheel.updateHover(at: point)
-                if colorWheel.hoveredColor != nil {
-                    toolOptionsRowView?.ensureSnapshot()
-                    drawPaintMode = .solid
-                    currentColor = colorWheel.hoveredColor!
-                    applyColorToTextIfEditing()
-                    applyColorToSelectedAnnotation(clearGradient: true)
+                if let color = colorWheel.hoveredColor {
+                    applySolidColor(color)
                     rebuildToolbarLayout()
                 }
                 colorWheel.dismiss()
@@ -934,13 +930,8 @@ extension OverlayView {
 
     override func rightMouseUp(with event: NSEvent) {
         if colorWheel.isVisible && !colorWheel.isSticky {
-            if colorWheel.hoveredColor != nil {
-                // User dragged to a color — pick it and dismiss
-                toolOptionsRowView?.ensureSnapshot()
-                drawPaintMode = .solid
-                currentColor = colorWheel.hoveredColor!
-                applyColorToTextIfEditing()
-                applyColorToSelectedAnnotation(clearGradient: true)
+            if let color = colorWheel.hoveredColor {
+                applySolidColor(color)
                 rebuildToolbarLayout()
                 colorWheel.dismiss()
             } else {

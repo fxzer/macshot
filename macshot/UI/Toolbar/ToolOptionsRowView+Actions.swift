@@ -159,6 +159,10 @@ extension ToolOptionsRowView {
         let previousMode = ann.censorMode
         ensureSnapshot()
         ann.censorMode = mode
+        if previousMode != .solid && mode == .solid {
+            ann.color = ov.toolState.censor.color
+            ann.strokeGradient = nil
+        }
         if ann.sourceImage == nil {
             let excluded = Set(ov.annotations.filter {
                 ($0 === ann) || (($0.tool == .pixelate || $0.tool == .blur) && $0.bakedBlurNSImage == nil)

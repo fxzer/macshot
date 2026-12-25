@@ -21,6 +21,7 @@ class ColorPickerView: NSView {
     var onOpacityChanged: ((CGFloat) -> Void)?
 
     let supportsGradient: Bool
+    private let supportsOpacity: Bool
     var activeTab: Tab = .solid
     var isRandomGradient: Bool = false
     var selectedGradient: AnnotationGradient = AnnotationGradient.presets[0]
@@ -103,15 +104,17 @@ class ColorPickerView: NSView {
         let pickerWidth = CGFloat(cols) * (swatchSize + padding) + padding
         let presetH = CGFloat(2) * (swatchSize + padding)
         let topBarH: CGFloat = supportsGradient ? (Self.modeSwitchHeight + padding) : 0
+        let opacityHeight = supportsOpacity ? opacityBarHeight + padding : 0
         let pickerHeight = topBarH + padding + presetH + padding + customSlotSize + padding
-            + opacityBarHeight + padding + gradientSize + padding + brightnessBarHeight
+            + opacityHeight + gradientSize + padding + brightnessBarHeight
             + padding + hexRowHeight + padding
         return NSSize(width: pickerWidth, height: pickerHeight)
     }
 
     // MARK: - Init
 
-    init(supportsGradient: Bool = false) {
+    init(supportsGradient: Bool = false, supportsOpacity: Bool = true) {
+        self.supportsOpacity = supportsOpacity
         self.supportsGradient = supportsGradient
         super.init(frame: NSRect(origin: .zero, size: NSSize(width: 180, height: 400)))
         let size = preferredSize
@@ -203,12 +206,12 @@ class ColorPickerView: NSView {
         }
         cursorY -= customSlotSize
 
-        // --- 3. Opacity slider ---
-        cursorY -= padding
-        let oRect = NSRect(x: padding, y: cursorY - opacityBarHeight, width: pickerWidth - padding * 2, height: opacityBarHeight)
-        opacitySliderRect = oRect
-        drawOpacitySlider(in: oRect)
-        cursorY -= opacityBarHeight
+        // 实色打码始终不透明。
+        if supportsOpacity {
+            cursorY -= padding + opacityBarHeight
+            opacitySliderRect = NSRect(x: padding, y: cursorY, width: pickerWidth - padding * 2, height: opacityBarHeight)
+            drawOpacitySlider(in: opacitySliderRect)
+        }
 
         // --- 4. HSB gradient ---
         cursorY -= padding
@@ -398,7 +401,7 @@ class ColorPickerView: NSView {
         }
 
         // Opacity (available on both tabs)
-        if opacitySliderRect.contains(point) {
+        if supportsOpacity && opacitySliderRect.contains(point) {
             isDraggingOpacity = true
             updateOpacity(at: point)
             return

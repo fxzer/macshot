@@ -215,7 +215,7 @@ class ToolOptionsRowView: NSView {
         if let swatch = viewWithTag(ToolOptionTag.drawColorSwatch.rawValue) as? PaintSwatchButton {
             applyPaintState(to: swatch, tool: editingAnnotation?.tool ?? currentTool, ov: ov)
         } else if let swatch = viewWithTag(ToolOptionTag.drawColorSwatch.rawValue) {
-            swatch.layer?.backgroundColor = (editingAnnotation?.color ?? ov.currentColor).cgColor
+            swatch.layer?.backgroundColor = (editingAnnotation?.color ?? ov.editingColor).cgColor
         }
         // Text background swatch (tag 975)
         if let swatch = viewWithTag(ToolOptionTag.textBgColorSwatch.rawValue) {

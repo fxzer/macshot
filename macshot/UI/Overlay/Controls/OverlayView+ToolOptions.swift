@@ -55,9 +55,11 @@ extension OverlayView {
         anchorRect: NSRect = .zero
     ) {
         colorPickerTarget = target
-        let activeTool = selectedAnnotations.first?.tool ?? currentTool
-        let supportsGradient = (target == .drawColor) && activeTool != .text
-        let picker = ColorPickerView(supportsGradient: supportsGradient)
+        let activeTool = colorEditingTool
+        let isCensor = target == .drawColor && editsCensorColor
+        let palette = isCensor ? toolState.censor : toolState.drawing
+        let supportsGradient = target == .drawColor && activeTool != .text && !isCensor
+        let picker = ColorPickerView(supportsGradient: supportsGradient, supportsOpacity: !isCensor)
         let initialColor: NSColor
         switch target {
         case .drawColor:
@@ -73,7 +75,7 @@ extension OverlayView {
                     }
                 }
             } else {
-                initialColor = currentColor
+                initialColor = palette.color
                 if supportsGradient {
                     switch drawPaintMode {
                     case .solid:
@@ -98,15 +100,15 @@ extension OverlayView {
                 initialColor = .white
             }
         }
-        picker.setColor(initialColor, opacity: currentColorOpacity)
-        picker.customColors = customColors
-        picker.selectedColorSlot = selectedColorSlot
+        picker.setColor(initialColor, opacity: isCensor ? 1 : currentColorOpacity)
+        picker.customColors = palette.customColors
+        picker.selectedColorSlot = palette.selectedSlot
 
         picker.onColorChanged = { [weak self, weak picker] color in
             guard let self = self else { return }
             self.applyPickedColor(color)
             picker?.saveToSelectedSlot(color)
-            self.toolOptionsRowView?.updateSwatchColors()
+            if target != .drawColor { self.toolOptionsRowView?.updateSwatchColors() }
             self.needsDisplay = true
         }
         picker.onGradientSelected = { [weak self] gradient in
@@ -127,20 +129,18 @@ extension OverlayView {
             self.needsDisplay = true
         }
         picker.onOpacityChanged = { [weak self] opacity in
-            guard let self = self else { return }
+            guard let self, !isCensor else { return }
             self.toolOptionsRowView?.ensureSnapshot()
             self.currentColorOpacity = opacity
             OverlayView.lastUsedOpacity = opacity
             UserDefaults.standard.set(Double(opacity), forKey: "lastUsedColorOpacity")
-            self.applyColorToSelectedAnnotation(clearGradient: false)
+            self.applyOpacityToSelectedAnnotations()
             self.needsDisplay = true
         }
-        picker.onCustomSlotSelected = { [weak self] idx in
-            self?.selectedColorSlot = idx
-        }
+        picker.onCustomSlotSelected = { palette.selectedSlot = $0 }
         picker.onCustomColorsChanged = { [weak self] colors in
-            self?.customColors = colors
-            self?.saveCustomColors()
+            palette.customColors = colors
+            if !isCensor { self?.saveCustomColors() }
         }
 
         let size = picker.preferredSize
@@ -162,11 +162,7 @@ extension OverlayView {
     private func applyPickedColor(_ color: NSColor) {
         switch colorPickerTarget {
         case .drawColor:
-            toolOptionsRowView?.ensureSnapshot()
-            drawPaintMode = .solid
-            currentColor = color
-            applyColorToTextIfEditing()
-            applyColorToSelectedAnnotation(clearGradient: true)
+            applySolidColor(color)
         case .textBg:
             textEditor.bgColor = color
             if let data = try? NSKeyedArchiver.archivedData(

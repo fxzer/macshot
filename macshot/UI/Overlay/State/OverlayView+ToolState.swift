@@ -12,14 +12,25 @@ private func overlayStoredCGFloat(_ key: String, defaultValue: CGFloat) -> CGFlo
     return saved.map { CGFloat($0) } ?? defaultValue
 }
 
-private func overlayStoredColor() -> NSColor {
-    guard
-        let data = UserDefaults.standard.data(forKey: "lastUsedColor"),
-        let color = try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSColor.self, from: data)
-    else {
-        return .systemRed
+/// 实色打码和普通标注分别记住前景色，调色盘的自动存色也互不覆盖。
+final class OverlayColorState {
+    private let key: String
+    var customColors: [NSColor?] = Array(repeating: nil, count: 7)
+    var selectedSlot = 0
+    var color: NSColor {
+        didSet {
+            if let data = try? NSKeyedArchiver.archivedData(withRootObject: color, requiringSecureCoding: true) {
+                UserDefaults.standard.set(data, forKey: key)
+            }
+        }
     }
-    return color
+
+    init(key: String, defaultColor: NSColor) {
+        self.key = key
+        color = UserDefaults.standard.data(forKey: key).flatMap {
+            try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSColor.self, from: $0)
+        } ?? defaultColor
+    }
 }
 
 private func overlayInitialTool() -> AnnotationTool {
@@ -69,7 +80,8 @@ private func overlayInitialGenericStrokeWidths() -> [AnnotationTool: CGFloat] {
 
 final class OverlayToolState {
     var currentTool: AnnotationTool = overlayInitialTool()
-    var currentColor: NSColor = overlayStoredColor()
+    let drawing = OverlayColorState(key: DefaultsKey.lastUsedColor, defaultColor: .systemRed)
+    let censor = OverlayColorState(key: DefaultsKey.censorColor, defaultColor: .black)
     var drawPaintMode: DrawPaintMode
     var currentGradient: AnnotationGradient
     var currentStrokeWidth: CGFloat = overlayStoredCGFloat("currentStrokeWidth", defaultValue: 3.0)
@@ -118,16 +130,28 @@ extension OverlayView {
         }
     }
 
+    // 单选时按标注类型编辑，多选时跟随工具栏。纯打码选区也可以用右键色轮。
+    var colorEditingTool: AnnotationTool {
+        if let selectedAnnotation { return selectedAnnotation.tool }
+        if !selectedAnnotations.isEmpty && selectedAnnotations.allSatisfy(\.isCensorMask) {
+            return .pixelate
+        }
+        return currentTool
+    }
+
+    /// 是否正在编辑打码颜色（含 legacy blur）。
+    var editsCensorColor: Bool {
+        colorEditingTool == .pixelate || colorEditingTool == .blur
+    }
+
+    var editingColor: NSColor {
+        editsCensorColor ? toolState.censor.color : currentColor
+    }
+
     var currentColor: NSColor {
-        get { toolState.currentColor }
+        get { toolState.drawing.color }
         set {
-            toolState.currentColor = newValue
-            if let data = try? NSKeyedArchiver.archivedData(
-                withRootObject: newValue,
-                requiringSecureCoding: true
-            ) {
-                UserDefaults.standard.set(data, forKey: "lastUsedColor")
-            }
+            toolState.drawing.color = newValue
             updateToolbarColorSwatch()
             refreshToolCursorPreview()
         }

@@ -80,8 +80,6 @@ final class OverlayPreviewState {
     var selectionSizeSnapGuideX: CGFloat?
     var selectionSizeSnapGuideY: CGFloat?
     let selectionSizeSnapThresholdPx: CGFloat = 10
-    var customColors: [NSColor?] = Array(repeating: nil, count: 7)
-    var selectedColorSlot = 0
     var currentColorOpacity = OverlayView.lastUsedOpacity
 
     init(hostView: OverlayView) {
@@ -387,16 +385,6 @@ extension OverlayView {
     }
 
     var selectionSizeSnapThresholdPx: CGFloat { previewState.selectionSizeSnapThresholdPx }
-
-    var customColors: [NSColor?] {
-        get { previewState.customColors }
-        set { previewState.customColors = newValue }
-    }
-
-    var selectedColorSlot: Int {
-        get { previewState.selectedColorSlot }
-        set { previewState.selectedColorSlot = newValue }
-    }
 
     var currentColorOpacity: CGFloat {
         get { previewState.currentColorOpacity }
